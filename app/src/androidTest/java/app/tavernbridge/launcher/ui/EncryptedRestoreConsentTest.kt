@@ -16,14 +16,17 @@ class EncryptedRestoreConsentTest {
     @Test fun installedConsentNamesTheSharedPlaintextAndCanBeRefusedWithoutSharing() {
         val shared = mutableListOf<AuthenticatedRestoreRoute>()
         var closed = 0
-        val state = LauncherUiState(environment = EnvironmentStatus(sillyTavernInstalled = true, processRunning = true))
+        val state = mutableStateOf(LauncherUiState(isWorking = true,
+            environment = EnvironmentStatus(sillyTavernInstalled = true, processRunning = true)))
         ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, DisplayPreferences(reducedMotion = true)) {
-            EncryptedBackupDialog(restore, state, { closed++ }, { fail("Unexpected decryption") }, { shared.add(it) })
+            EncryptedBackupDialog(restore, state.value, { closed++ }, { fail("Unexpected decryption") }, { shared.add(it) })
         } }
         ui.onNodeWithText("공유 Download에 암호화되지 않은 임시 ZIP", substring = true).assertExists()
+        ui.onNodeWithText("평문 ZIP 전달·검토").assertIsNotEnabled()
         ui.onNodeWithText("전달하지 않고 닫기").performClick()
         ui.runOnIdle { assertEquals(1, closed); assertTrue(shared.isEmpty()) }
-        ui.onNodeWithText("평문 ZIP 전달·검토").performClick()
+        ui.runOnIdle { state.value = state.value.copy(isWorking = false) }
+        ui.onNodeWithText("평문 ZIP 전달·검토").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals(listOf(AuthenticatedRestoreRoute.REVIEW), shared) }
     }
 
@@ -31,13 +34,13 @@ class EncryptedRestoreConsentTest {
         val current = mutableStateOf(restore.copy(phase = EncryptedBackupPhase.CHECK_RESTORE))
         val shared = mutableListOf<AuthenticatedRestoreRoute>()
         ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, DisplayPreferences(reducedMotion = true)) {
-            EncryptedBackupDialog(current.value, LauncherUiState(), {}, { fail("Unexpected decryption") }, { shared.add(it) })
+            EncryptedBackupDialog(current.value, LauncherUiState(isWorking = false), {}, { fail("Unexpected decryption") }, { shared.add(it) })
         } }
         ui.onNodeWithText("평문 ZIP 전달·새로 복원").assertIsNotEnabled()
         ui.onNodeWithText("전달하지 않고 닫기").assertIsEnabled()
         ui.runOnIdle { current.value = restore.copy(error = "다시 시도해 주세요.") }
         ui.onNodeWithText("인증한 파일은 앱 안에 있어요.", substring = true).assertExists()
-        ui.onNodeWithText("평문 ZIP 전달·새로 복원").performClick()
+        ui.onNodeWithText("평문 ZIP 전달·새로 복원").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals(listOf(AuthenticatedRestoreRoute.EMPTY_INSTALL), shared) }
     }
 }
