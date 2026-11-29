@@ -107,8 +107,6 @@ internal fun V2BackupScreen(
     val connected = state.environment.managerConnected && state.termuxSetup.verified
     // Picker reads a user-granted document; staging probes actual Termux read access.
     // A separate "can Termux write a new backup ZIP?" check must not gate the picker.
-    val running = state.environment.processRunning
-    val stopToImport = rememberStopToContinue(state, pane to selectedName)
     val canImport = connected && !busy && !state.environment.recoveryPending
     val pickImport = onImport
     val auto = rememberBackupJobs()
@@ -313,10 +311,10 @@ internal fun V2BackupScreen(
                                             onClick = { onEncrypted(EncryptedBackupMode.EXPORT) })
                                         if (canImport) {
                                             SettingsDivider(52)
-                                            SettingsRow("암호화 백업 열기·복원", caption = "암호화 파일을 고를 파일 앱이 열려요.",
+                                            SettingsRow("암호화 백업 열기·복원", caption = "암호를 확인한 뒤 ZIP 전달 여부를 선택해요.",
                                                 icon = Icons.Outlined.Restore,
-                                                onClick = { enterStoppedAction(running, stopToImport, "암호화 백업 선택") { onEncrypted(EncryptedBackupMode.RESTORE) } })
-                                        } else SettingsCaption("Termux 연결과 이전 작업 복구를 확인하고, 서버가 켜져 있으면 먼저 종료해 주세요.")
+                                                onClick = { onEncrypted(EncryptedBackupMode.RESTORE) })
+                                        } else SettingsCaption("Termux 연결과 이전 작업 복구를 확인해 주세요.")
                                     }
                                     SettingsCaption("원본 ZIP 8 GiB까지 지원해요. 원본 ZIP은 암호화되지 않으며, 암호를 잊으면 암호화한 사본을 복구할 수 없어요.")
                                 }

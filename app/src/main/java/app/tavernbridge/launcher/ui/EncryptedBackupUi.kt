@@ -7,7 +7,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,19 +42,27 @@ internal fun EncryptedBackupHost(state: LauncherUiState, viewModel: LauncherView
     }
     if (transfer == null || transfer.phase in setOf(EncryptedBackupPhase.PICK_SOURCE, EncryptedBackupPhase.SOURCE_OPEN,
             EncryptedBackupPhase.PICK_DESTINATION, EncryptedBackupPhase.DESTINATION_OPEN, EncryptedBackupPhase.RUNNING)) return
+    EncryptedBackupDialog(transfer, state, { viewModel.cancelEncryptedBackup(transfer.id) },
+        viewModel::submitEncryptedBackupPassword, { viewModel.continueAuthenticatedRestore(transfer.id, it) })
+}
+
+@Composable
+internal fun EncryptedBackupDialog(transfer: EncryptedBackupState, state: LauncherUiState, cancel: () -> Unit,
+    submit: (CharArray) -> Unit, consent: (AuthenticatedRestoreRoute) -> Unit) {
     // Deliberately NOT rememberSaveable: passwords never enter saved-instance state.
     var password by remember(transfer.id) { mutableStateOf("") }
     var again by remember(transfer.id) { mutableStateOf("") }
-    var backupBefore by rememberSaveable(transfer.id) { mutableStateOf(true) }
     val export = transfer.mode == EncryptedBackupMode.EXPORT
     val entering = transfer.phase == EncryptedBackupPhase.PASSWORD
     val restoring = transfer.phase == EncryptedBackupPhase.RESTORE_CONFIRM
     val canSubmit = entering && password.isNotEmpty() && (!export || (password.length >= 12 && password == again && password.any { !it.isWhitespace() }))
-    val canRestore = restoring && !state.environment.processRunning && !state.isWorking
-    val close = { password = ""; again = ""; viewModel.cancelEncryptedBackup() }
+    val checking = transfer.phase == EncryptedBackupPhase.CHECK_RESTORE
+    val route = authenticatedRestoreRoute(state.environment.sillyTavernInstalled)
+    val review = route == AuthenticatedRestoreRoute.REVIEW
+    val close = { password = ""; again = ""; cancel() }
     V2AlertDialog(onDismissRequest = close,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(when { entering -> "백업 암호"; restoring -> "인증 완료 · 복원 확인"; else -> "백업 처리 실패" }) },
+        title = { Text(when { entering -> "백업 암호"; restoring || checking -> "인증 완료 · ZIP 전달 확인"; else -> "백업 처리 실패" }) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (entering) {
                 Text(if(export) "12자 이상 암호를 설정하세요. 암호는 저장하지 않으며 분실하면 복구할 수 없습니다." else "백업을 만들 때 사용한 암호를 입력하세요. 전체 인증을 통과하기 전에는 복원하지 않습니다.")
@@ -64,24 +71,30 @@ internal fun EncryptedBackupHost(state: LauncherUiState, viewModel: LauncherView
                 if(export) OutlinedTextField(again, { if(it.length<=1024) again=it }, label={Text("암호 다시 입력")}, singleLine=true,
                     visualTransformation=PasswordVisualTransformation(), keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password), modifier=Modifier.fillMaxWidth())
                 if (export && again.isNotEmpty() && password != again) SettingsCaption("두 암호를 같게 입력해 주세요.")
-                if(!export) Text("복호화 ZIP을 앱 전용 저장소에서 인증한 뒤 Termux에 전달합니다. 원본 외에 임시 ZIP 두 개와 해제 공간이 필요합니다.", style=MaterialTheme.typography.bodySmall)
-            } else if(restoring) {
-                Text("같은 항목의 현재 데이터는 백업 내용으로 교체됩니다. 백업 이후의 대화가 사라질 수 있습니다. 원본 암호화 파일은 유지합니다.")
-                if(state.environment.sillyTavernInstalled) Row(verticalAlignment=Alignment.CenterVertically) {
-                    Checkbox(backupBefore,{backupBefore=it});Text("복원 전에 현재 설치 전체 백업")
-                }
-                Text("복원 전 ZIP에는 비밀 설정이 포함될 수 있으며 암호화되지 않습니다.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-                if(state.environment.processRunning) Text("닫은 뒤 서버를 종료하고 다시 진행해 주세요.",color=MaterialTheme.colorScheme.error)
+                if(!export) Text("지금은 앱 전용 저장소에서만 인증해요. Termux로 전달하기 전에 다시 묻습니다. 원본 외에 ZIP 두 개와 압축을 풀 공간이 필요해요.", style=MaterialTheme.typography.bodySmall)
+            } else if(restoring || checking) {
+                Text("지금은 앱 안에만 있어요. 동의하면 Termux가 읽을 수 있도록 공유 Download에 암호화되지 않은 임시 ZIP을 만들어요. 대화나 API 키가 들어 있을 수 있어요.")
+                Text(if (review) "먼저 내용을 검토해요. 지원되는 자료는 기존 파일을 덮어쓰지 않고 합칠 수 있고, 교체는 별도로 확인해요."
+                    else "기존 설치가 없어 합치기는 할 수 없어요. 유효한 전체 설치 ZIP만 새로 복원하며, 설치 폴더가 있으면 중단해요.")
+                Text("공유 전 15분간 기다리거나 닫으면 앱 안의 사본을 정리해요. 공유 뒤에는 검토를 닫거나 작업이 끝나면 정리하지만, 비정상 종료 시 Download에 남을 수 있어요. 원본 암호화 파일은 그대로예요.", style=MaterialTheme.typography.bodySmall)
+                if (checking) Text("공유하기 전에 Termux와 설치 상태를 확인하고 있어요.")
+                else if (transfer.error.isNotBlank()) Text(transfer.error + " 인증한 파일은 앱 안에 있어요.", color = MaterialTheme.colorScheme.error)
             } else Text(transfer.error)
         } },
         confirmButton = {
             when {
-                canSubmit -> V2DialogAction(onClick = { val secret=password.toCharArray();password="";again="";viewModel.submitEncryptedBackupPassword(secret) }) { Text(if(export) "저장 위치 선택" else "복호화·인증") }
-                canRestore -> V2DialogAction(tone = V2DialogTone.Danger, onClick={viewModel.restoreDecryptedBackup(state.environment.sillyTavernInstalled && backupBefore)}) {Text("검사 후 복원")}
+                canSubmit -> V2DialogAction(onClick = { val secret=password.toCharArray();password="";again="";submit(secret) }) { Text(if(export) "저장 위치 선택" else "복호화·인증") }
+                restoring || checking -> V2DialogAction(enabled = !checking && !state.isWorking,
+                    tone = if (review) V2DialogTone.Primary else V2DialogTone.Danger,
+                    onClick = { consent(route) }) {
+                    Text(if (review) "평문 ZIP 전달·검토" else "평문 ZIP 전달·새로 복원")
+                }
                 else -> V2DialogAction(onClick = close) { Text("확인") }
             }
         },
         dismissButton = {
-            if (canSubmit || canRestore) V2DialogAction(tone = V2DialogTone.Quiet, onClick = close) { Text("닫기") }
+            if (canSubmit || restoring || checking) V2DialogAction(tone = V2DialogTone.Quiet, onClick = close) {
+                Text(if (restoring || checking) "전달하지 않고 닫기" else "닫기")
+            }
         })
 }

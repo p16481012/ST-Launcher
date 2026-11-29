@@ -2,6 +2,8 @@
 # Uses a disposable installation and real validated ZIPs. No network, user files or Termux needed.
 set -Eeuo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$repo/scripts/test-pc-merge-cleanup.sh"
+bash "$repo/scripts/test-pc-merge-pid-churn.sh"
 sandbox="$(mktemp -d)" ; test -d "$sandbox" && test "$sandbox" != /
 trap 'rm -rf -- "$sandbox"' EXIT
 export HOME="$sandbox/home" ST_HOME="$sandbox/install" ST_LAUNCHER_HOME="$sandbox/launcher" ST_DOWNLOAD_DIR="$sandbox/downloads" ST_PORT=55439
@@ -90,24 +92,33 @@ pc_merge_rollback_pending
 [[ "$(cat "$ST_HOME/data/default-user/characters/A.png")" == DIFFERENT ]]
 
 # Hold only the post-commit cleanup, then exercise the real manager recovery guard.
-# The fake writer receipt points at THIS still-live test process; no sleeps or PID races.
+# Give the manager a live, named writer identity that we can end deterministically
+# without editing any writer records. The production quiescence gate runs as-is.
+coproc PC_TEST_WRITER { read -r release; }
+holder=$PC_TEST_WRITER_PID
+holder_fd=${PC_TEST_WRITER[1]}
 out="$(pc import-preview "$name")"
 out="$(bash -c '
-    source "$1"; holder=$2; holder_start=$3; shift 3
-    transaction_writers_quiet() {
-        if [[ "$1" == "$BACKUP_DIR/pc-merge-pending" && -f "$1/committed.json" ]]; then
-            local t=abcdef0123456789abcdef0123456789
-            printf "token=%s\nowner_start=%s\npid=%s\nstart=%s\n" "$t" "$holder_start" "$holder" "$holder_start" > "$1/writer-$t.env"
-            return 1
-        fi
-        return 0
+    assets=$1; source "$assets/manager.sh"; holder=$2; holder_start=$3; shift 3
+    pc_merge_rollback_pending() {
+        local p="$BACKUP_DIR/pc-merge-pending" t=abcdef0123456789abcdef0123456789
+        [[ -f "$p/committed.json" ]] || exit 1
+        printf "token=%s\nowner_start=%s\npid=%s\nstart=%s\n" "$t" "$holder_start" "$holder" "$holder_start" > "$p/writer-$t.env"
+        source "$assets/pc-merge.sh"
+        pc_merge_rollback_pending
     }
     pc_merge_command "$@"
-' fixture "$assets/manager.sh" "$$" "$(process_start_ticks "$$")" import-merge "$name" "$(value archive_revision "$out")" "$(value installation_revision "$out")")"
+' fixture "$assets" "$holder" "$(process_start_ticks "$holder")" import-merge "$name" "$(value archive_revision "$out")" "$(value installation_revision "$out")")"
 [[ "$(value cleanup_pending "$out")" == 1 && "$(value added "$out")" == 1 && -f "$pending/committed.json" ]]
+[[ "$(value pc_cleanup_reason "$out")" == writer_active ]]
 [[ "$(cat "$ST_HOME/data/default-user/characters/C.png")" == raw ]]
 grep -Fx 'status=success' "$RUN_DIR/last-result.env" >/dev/null
-expect 25 pc import-preview "$name"
+for retry in 1 2; do
+    expect 25 pc import-preview "$name"
+    grep -Fxq 'pc_cleanup_reason=writer_active' "$sandbox/response"
+    grep -Fq 'pc_cleanup_reason=writer_active' "$LOG_FILE"
+    ! grep -Fq 'abcdef0123456789abcdef0123456789' "$sandbox/response" || exit 1
+done
 [[ -f "$pending/committed.json" && "$(cat "$ST_HOME/data/default-user/characters/C.png")" == raw ]]
 tx_work="$BACKUP_DIR/$(node -p 'require(process.argv[1]).work' "$pending/journal.json")"
 req="$(node -p 'require(process.argv[1]).requestId' "$pending/journal.json")"
@@ -115,9 +126,26 @@ req="$(node -p 'require(process.argv[1]).requestId' "$pending/journal.json")"
 expect 153 pc_merge_data verify-current-commit "$ST_HOME" "$pending" "$tx_work" invalid
 expect 153 pc_merge_data verify-current-commit "$ST_HOME" "$pending" "$tx_work" ffffffffffffffffffffffffffffffff
 expect 0 pc_merge_data verify-current-commit "$ST_HOME" "$pending" "$tx_work" "$req"
-rm -- "$pending/writer-abcdef0123456789abcdef0123456789.env"
+printf 'done\n' >&"$holder_fd"; wait "$holder"
+# A stopped writer alone cannot clear a mismatched receipt or a staging I/O
+# failure. Repeated recovery never replays the merge or touches the live file.
+mv -- "$pending/committed.json" "$sandbox/valid-commit.json"
+printf '{}\n' > "$pending/committed.json"
+expect 25 pc import-preview "$name"
+grep -Fxq 'pc_cleanup_reason=receipt_unverified' "$sandbox/response"
+[[ -d "$tx_work" && "$(cat "$ST_HOME/data/default-user/characters/C.png")" == raw ]]
+mv -f -- "$sandbox/valid-commit.json" "$pending/committed.json"
+expect 153 bash -c '
+    assets=$1; source "$assets/manager.sh"
+    pc_merge_data() { [[ "$1" != discard-work ]] || return 1; bash "$assets/pc-merge-data.sh" "$@"; }
+    pc_merge_rollback_pending
+' fixture "$assets"
+grep -Fxq 'pc_cleanup_reason=cleanup_io' "$sandbox/response"
+[[ -f "$pending/committed.json" && -d "$tx_work" ]]
 out="$(pc import-preview "$name")"
 [[ ! -e "$pending" && ! -e "$tx_work" && "$(value add_count "$out")" == 0 && "$(cat "$ST_HOME/data/default-user/characters/C.png")" == raw ]]
+out="$(pc import-preview "$name")"
+[[ "$(value add_count "$out")" == 0 && "$out" != *pc_cleanup_reason=* ]]
 echo 'pc merge standalone and manager scenarios passed'
 
 # A replacement inventory is opt-in and uses original ZIP users, never the

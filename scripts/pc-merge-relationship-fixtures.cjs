@@ -35,6 +35,11 @@ module.exports=({root,st,arc,ix,fixture,write,preview,run,scalar,inline,extract,
     assert.ok(res.includes('relation\tcharacters\t1'));assert.ok(res.includes('relation\tchats\t2'));
     assert.ok(res.includes('relation\tgroups\t9'));assert.ok(res.includes('relation\tgroup_chats\t10'));
     assert.equal(scalar(res,'relationship_skipped'),'22');assert.ok(res.includes('kind\tavatars\t1\t0'));
+    const reasons=Object.fromEntries(res.split('\n').filter(l=>l.startsWith('relation_reason\t')).map(l=>{
+        const [,code,n]=l.split('\t');return [code,Number(n)];
+    }));
+    assert.deepEqual(reasons,{character_conflict:3,member_conflict:5,owner_ambiguous:8,
+        definition_changed:1,relationship_unverified:3,member_missing:2});
     for(const k of ['settings','expressions','chat_images','extensions'])assert.ok(res.includes('excluded\t'+k+'\t1'),k);
     assert.equal(scalar(res,'excluded_count'),'4');
     const stamp=scalar(res,'archive_revision'),target=scalar(res,'installation_revision');

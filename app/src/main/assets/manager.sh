@@ -838,6 +838,8 @@ operation_cleanup() {
             terminate_request_server "${ST_OPERATION_REQUEST_ID:-}"
         fi
         code=130
+    elif (( code != 0 )) && [[ -n "${PC_CLEANUP_REASON:-}" ]]; then
+        write_progress 0 "PC ZIP 정리 보류" "$PC_CLEANUP_DETAIL" error
     elif (( code != 0 )) && [[ "$progress_status" != "error" ]]; then
         write_progress 0 "작업 실패" "작업이 중단되었습니다. 로그를 확인해 주세요." error
     fi
@@ -927,6 +929,7 @@ cancel_operation() {
 
 begin_operation() {
     CURRENT_OPERATION="$1"
+    PC_CLEANUP_REASON=""; PC_CLEANUP_DETAIL=""
     OPERATION_STARTED_EPOCH="$(date +%s)"
     export ST_OPERATION_STARTED_EPOCH="$OPERATION_STARTED_EPOCH"
     acquire_operation
@@ -2256,6 +2259,8 @@ list_backups() {
 
 import_backup() {
     local file_name="${1:-}"
+    local require_empty_install="${3:-}"
+    [[ -z "$require_empty_install" || "$require_empty_install" == empty-install-only ]] || exit 64
     [[ "$file_name" =~ ^SillyTavern-Import-[A-Za-z0-9-]+\.zip$ ]] || {
         echo "가져올 백업 파일 이름이 올바르지 않습니다." >&2
         exit 64
@@ -2267,6 +2272,11 @@ import_backup() {
         exit 10
     fi
     begin_operation "import-backup"
+    if [[ -n "$require_empty_install" && ( -e "$ST_HOME" || -L "$ST_HOME" ) ]]; then
+        CURRENT_IMPORT_ARCHIVE="$archive"
+        echo "기존 설치 경로가 있어 새로 복원하지 않았어요. 기존 자료를 확인한 뒤 다시 검토해 주세요." >&2
+        exit 24
+    fi
     if [[ -n "${2:-}" ]]; then pc_merge_check_archive "$file_name" "$2" || return $?; fi
     CURRENT_IMPORT_ARCHIVE="$archive"
     ensure_import_runtime
@@ -2291,7 +2301,7 @@ import_backup() {
         # repacked inside one or more wrapper folders. Never rewrite a native
         # custom/extensions-only backup as a replacement of all user data.
         if [[ -f "$root/.st-launcher-manifest" ]]; then
-            restore_extracted_tree "$root" "$file_name"
+            restore_extracted_tree "$root" "$file_name" "$require_empty_install"
             echo "imported_restore=1"
             return 0
         fi
@@ -2379,7 +2389,7 @@ import_backup() {
         "$(date '+%Y-%m-%d %H:%M:%S')" "$kinds" "$include_secrets" \
         "$(version_from_file "$normalized/package.json")" "$LAUNCHER_VERSION" > "$manifest"
 
-    restore_extracted_tree "$normalized" "$file_name"
+    restore_extracted_tree "$normalized" "$file_name" "$require_empty_install"
     echo "imported_restore=1"
     echo "items=$kinds"
 }
@@ -3896,8 +3906,12 @@ inspect_restore_recovery() {
 recover_pending_restore() {
     inspect_restore_recovery
     (( ${#RESTORE_PENDING_WORKS[@]} )) || return 0
-    if (( RESTORE_PENDING_BLOCKED )); then echo "$RESTORE_PENDING_DETAIL" >&2; return 25; fi
+    if (( RESTORE_PENDING_BLOCKED )); then
+        if [[ -e "$BACKUP_DIR/pc-merge-pending" || -L "$BACKUP_DIR/pc-merge-pending" ]]; then pc_merge_note_cleanup recovery_records; fi
+        echo "$RESTORE_PENDING_DETAIL" >&2; return 25
+    fi
     if is_running || installation_server_running "$ST_HOME" || curl -sS --connect-timeout 1 --max-time 1 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; then
+        if [[ "${RESTORE_PENDING_WORKS[0]}" == "$BACKUP_DIR/pc-merge-pending" ]]; then pc_merge_note_cleanup server_running; fi
         echo "중단된 복원을 복구하려면 먼저 서버를 종료해 주세요. 보호 사본: ${RESTORE_PENDING_WORKS[0]}" >&2
         return 25
     fi
@@ -4066,6 +4080,7 @@ restore_backup() {
 
 restore_extracted_tree() {
     local extracted="$1" file_name="$2"
+    local require_empty_install="${3:-}"
     local work="$CURRENT_WORK_DIR" rollback="$CURRENT_WORK_DIR/rollback"
     [[ ! -L "$ST_HOME" ]] || { echo "설치 경로가 심볼릭 링크입니다. 원본 폴더를 직접 선택해 가져와 주세요." >&2; exit 24; }
     local manifest="$extracted/.st-launcher-manifest"
@@ -4074,6 +4089,10 @@ restore_extracted_tree() {
     kinds="$(manifest_value "$manifest" items)"
     custom_folders="$(manifest_value "$manifest" custom)"
     include_secrets="$(manifest_value "$manifest" secrets)"
+    if [[ -n "$require_empty_install" && ( ",$kinds," != *,full,* || -e "$ST_HOME" || -L "$ST_HOME" ) ]]; then
+        echo "새 설치에는 전체 설치 백업과 비어 있는 설치 경로가 필요해요. 기존 파일은 교체하지 않았어요." >&2
+        exit 24
+    fi
     rm -f "$manifest"
     if [[ ! "$kinds" =~ ^(user_data|extensions|config|full|custom)(,(user_data|extensions|config|full|custom))*$ ]] ||
         [[ "$include_secrets" != "0" && "$include_secrets" != "1" ]]; then
@@ -4142,7 +4161,10 @@ restore_extracted_tree() {
     if [[ ",$kinds," == *,full,* ]]; then
         sanitize_imported_git "$extracted" || { echo "가져온 Git 설정을 안전하게 구성하지 못했습니다." >&2; exit 24; }
         prepare_restore_transaction "full" "$rollback"
-        if [[ -e "$ST_HOME" || -L "$ST_HOME" ]]; then RESTORE_HAD_INSTALLATION=1; fi
+        if [[ -e "$ST_HOME" || -L "$ST_HOME" ]]; then
+            [[ -z "$require_empty_install" ]] || { echo "새로 생긴 설치 경로는 교체하지 않았어요." >&2; exit 24; }
+            RESTORE_HAD_INSTALLATION=1
+        fi
         if [[ -f "$DEPENDENCY_HASH_FILE" ]]; then
             cp -a "$DEPENDENCY_HASH_FILE" "$rollback/dependency-lock.sha256" || exit 25
             RESTORE_DEPENDENCY_SAVED=1
@@ -4166,7 +4188,12 @@ restore_extracted_tree() {
             mv "$ST_HOME" "$rollback/full-install" || exit 25
             RESTORE_FULL_ORIGINAL_MOVED=1
         fi
-        mv "$replacement" "$ST_HOME" || exit 25
+        if [[ -n "$require_empty_install" ]]; then
+            # Match fresh-install publication: never overwrite, or nest inside, a new destination.
+            mv -nT -- "$replacement" "$ST_HOME" && [[ ! -e "$replacement" ]] || exit 25
+        else
+            mv "$replacement" "$ST_HOME" || exit 25
+        fi
         [[ "$(restore_file_identity "$ST_HOME")" == "$RESTORE_INSTALLATION_ID" ]] || exit 25
         local full_apply_failed=0
         if [[ "$include_secrets" != "1" ]]; then
@@ -4907,7 +4934,7 @@ case "${1:-doctor}" in
     backup-auto) backup_selected "${2:-}" "${3:-0}" "${4:-}" auto ;;
     auto-backup-status) automatic_backup_status "${2:-}" ;;
     list-backups) list_backups "${2:-}" ;;
-    import-backup) import_backup "${2:-}" "${3:-}" ;;
+    import-backup) import_backup "${2:-}" "${3:-}" "${4:-}" ;;
     import-preview|import-merge) pc_merge_command "$@" ;;
     library-preview)
         [[ "$#" == 4 ]] || exit 64

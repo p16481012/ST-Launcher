@@ -20,10 +20,12 @@ internal data class PcZipPreview(
     val relations: Map<String, Int> = emptyMap(), val exclusions: Map<String, Int> = emptyMap(),
     val impact: PcZipImpact? = null, val checking: Boolean = false, val retainedAfterPreflight: Boolean = false,
     val avatarsIncluded: Boolean = true, val candidateAvatars: Int = categories.firstOrNull { it.key == "avatars" }?.added ?: 0,
+    val relationReasons: Map<String, Int> = emptyMap(),
+    val fromEncrypted: Boolean = false,
 ) {
     val canAdd get() = mergeable && added > 0 && profiles.values.any(String::isNotBlank)
     fun refreshFrom(result: PcZipPreview): PcZipPreview? =
-        result.takeIf { it.archive == archive }?.copy(name = name, checking = true)
+        result.takeIf { it.archive == archive }?.copy(name = name, checking = true, fromEncrypted = fromEncrypted)
 }
 
 internal fun parsePcZipPreview(output: String): PcZipPreview {
@@ -32,6 +34,7 @@ internal fun parsePcZipPreview(output: String): PcZipPreview {
     val targets = mutableListOf<String>()
     val counts = mutableListOf<PcZipCategory>()
     val relations = linkedMapOf<String,Int>()
+    val reasons = linkedMapOf<String,Int>()
     val exclusions = linkedMapOf<String,Int>()
     var impact: PcZipImpact? = null
     fun decode(s: String) = String(Base64.getDecoder().decode(s), Charsets.UTF_8)
@@ -42,9 +45,9 @@ internal fun parsePcZipPreview(output: String): PcZipPreview {
             "profile" -> { require(cols.size == 3); require(profiles.put(decode(cols[1]), decode(cols[2])) == null) }
             "target" -> { require(cols.size == 2); targets.add(decode(cols[1])) }
             "kind" -> { require(cols.size == 4); counts += PcZipCategory(cols[1], count(cols[2]), count(cols[3])) }
-            "relation", "excluded" -> {
+            "relation", "relation_reason", "excluded" -> {
                 require(cols.size == 3)
-                val dest = if (cols[0] == "relation") relations else exclusions
+                val dest = when (cols[0]) { "relation" -> relations; "relation_reason" -> reasons; else -> exclusions }
                 require(dest.put(cols[1], count(cols[2])) == null)
             }
             "replace_impact" -> {
@@ -64,6 +67,7 @@ internal fun parsePcZipPreview(output: String): PcZipPreview {
     val skipped = count(fields.getValue("relationship_skipped"))
     val excluded = count(fields.getValue("excluded_count"))
     require(relations.isEmpty() || relations.values.sumOf { it.toLong() } == skipped.toLong())
+    require(reasons.isEmpty() || reasons.values.sumOf { it.toLong() } == skipped.toLong())
     require(exclusions.isEmpty() || exclusions.values.sumOf { it.toLong() } == excluded.toLong())
     return PcZipPreview(layout, fields.getValue("mergeable").also { require(it in setOf("0","1")) } == "1",
         fields.getValue("archive_revision").also { require(hash.matches(it)) },
@@ -72,7 +76,7 @@ internal fun parsePcZipPreview(output: String): PcZipPreview {
         fields.getValue("add_bytes").toLong().also { require(it >= 0) }, count(fields.getValue("excluded_count")),
         fields.getValue("required_bytes").toLong().also { require(it >= 0) },
         skipped, fields["available_bytes"]?.toLongOrNull()?.takeIf { it >= 0L },
-        relations = relations, exclusions = exclusions, impact = impact,
+        relations = relations, relationReasons = reasons, exclusions = exclusions, impact = impact,
         avatarsIncluded = fields["avatars_included"]?.also { require(it in setOf("0","1")) } != "0",
         candidateAvatars = fields["candidate_avatars"]?.let(::count) ?: counts.firstOrNull { it.key == "avatars" }?.added ?: 0)
 }

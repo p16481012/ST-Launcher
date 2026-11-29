@@ -99,5 +99,6 @@ try{
         assert.equal(walks,0,'Do not start phone traversal after the inventory budget was exhausted');
     }
     require('./pc-merge-relationship-fixtures.cjs')({root,st,arc,ix,fixture,write,preview,run,scalar,inline,extract,map});
+    require('./pc-merge-group-compatibility-fixtures.cjs')({root,st,arc,ix,fixture,write,preview,run,scalar,inline,extract});
     console.log('PC ZIP: '+steps+' worker invocations, actual validator/extractor and transaction scenarios passed'+(windows?' (Windows procfs adapter)':''));
 }finally{fs.rmSync(root,{force:true,recursive:true});}

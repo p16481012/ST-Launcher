@@ -1,4 +1,26 @@
 # Sourced by manager.sh. PC import never replaces a live file or user.
+PC_CLEANUP_REASON=""
+PC_CLEANUP_DETAIL=""
+
+# Use only fixed categories in this diagnostic: never copy /proc contents, writer
+# tokens, request IDs or user paths into diagnostics. This state is explanatory;
+# the next operation must revalidate the journal and writers under its own lock.
+pc_merge_note_cleanup() {
+    PC_CLEANUP_REASON="$1"
+    case "$1" in
+        writer_active) PC_CLEANUP_DETAIL="이전 작업의 쓰기 프로세스가 아직 실행 중이에요. 작업이 끝난 뒤 다시 확인해 주세요." ;;
+        process_unverified) PC_CLEANUP_DETAIL="이전 작업 프로세스의 종료 여부를 확인하지 못했어요. Termux 작업이 끝난 뒤 다시 확인해 주세요." ;;
+        writer_record) PC_CLEANUP_DETAIL="쓰기 프로세스 확인 기록을 검증하지 못해 임시 파일을 보존했어요." ;;
+        receipt_unverified) PC_CLEANUP_DETAIL="합치기 완료 기록을 검증하지 못했어요. ZIP을 다시 가져오지 말고 점검·복구해 주세요." ;;
+        cleanup_io) PC_CLEANUP_DETAIL="임시 파일 정리 또는 저장을 마치지 못했어요. 저장 공간을 확인한 뒤 점검·복구해 주세요." ;;
+        server_running) PC_CLEANUP_DETAIL="서버가 실행 중이라 정리하지 않았어요. 서버를 끈 뒤 다시 확인해 주세요." ;;
+        recovery_records) PC_CLEANUP_DETAIL="복구 기록이 올바르지 않거나 여러 개라 자동 정리를 중지했어요." ;;
+        *) PC_CLEANUP_REASON=recovery_unverified; PC_CLEANUP_DETAIL="이전 합치기의 복구 상태를 확인하지 못해 자동 정리를 중지했어요." ;;
+    esac
+    printf 'pc_cleanup_reason=%s\n%s\n' "$PC_CLEANUP_REASON" "$PC_CLEANUP_DETAIL" >&2
+    record_processing "pc_cleanup_reason=$PC_CLEANUP_REASON · $PC_CLEANUP_DETAIL" || true
+}
+
 pc_merge_data() {
     ST_PC_PROGRESS="$PROGRESS_FILE" ST_PC_LOG="$LOG_FILE" ST_PC_OPERATION="$CURRENT_OPERATION" ST_PC_STARTED="$OPERATION_STARTED_EPOCH" \
         bash "$(dirname "$MANAGER_SCRIPT_PATH")/pc-merge-data.sh" "$@"
@@ -15,21 +37,22 @@ pc_merge_inspect_pending() {
 
 pc_merge_rollback_pending() {
     local pending="$BACKUP_DIR/pc-merge-pending" garbage
-    [[ -d "$pending" && ! -L "$pending" ]] || return 153
-    transaction_writers_quiet "$pending" || { echo "이전 합치기 작업이 종료되었는지 아직 확인할 수 없어요." >&2; return 153; }
+    PC_CLEANUP_REASON=""; PC_CLEANUP_DETAIL=""
+    [[ -d "$pending" && ! -L "$pending" ]] || { pc_merge_note_cleanup recovery_records; return 153; }
+    transaction_writers_quiet "$pending" || { pc_merge_note_cleanup "${TRANSACTION_QUIET_REASON:-process_unverified}"; return 153; }
     if [[ -e "$pending/committed.json" || -L "$pending/committed.json" ]]; then
         # No writer is needed to validate a completed transaction. Do not replay it.
-        pc_merge_data verify-recorded-commit "$ST_HOME" "$pending" || return 153
+        pc_merge_data verify-recorded-commit "$ST_HOME" "$pending" || { pc_merge_note_cleanup receipt_unverified; return 153; }
     else
-        GIT_TRANSACTION_ACTIVE=1 GIT_TRANSACTION_DIR="$pending" run_transaction_command bash "$(dirname "$MANAGER_SCRIPT_PATH")/pc-merge-data.sh" recover "$ST_HOME" "$pending" || return 153
-        transaction_writers_quiet "$pending" || return 153
+        GIT_TRANSACTION_ACTIVE=1 GIT_TRANSACTION_DIR="$pending" run_transaction_command bash "$(dirname "$MANAGER_SCRIPT_PATH")/pc-merge-data.sh" recover "$ST_HOME" "$pending" || { pc_merge_note_cleanup recovery_unverified; return 153; }
+        transaction_writers_quiet "$pending" || { pc_merge_note_cleanup "${TRANSACTION_QUIET_REASON:-process_unverified}"; return 153; }
     fi
     # Free a potentially large extraction interrupted by a manager/OS restart.
-    pc_merge_data discard-work "$ST_HOME" "$pending" || return 153
+    pc_merge_data discard-work "$ST_HOME" "$pending" || { pc_merge_note_cleanup cleanup_io; return 153; }
     # Never leave a half-deleted journal visible to recovery after power loss.
-    garbage="$(mktemp -d "$BACKUP_DIR/pc-merge-done.XXXXXXXX")" || return 153
-    mv -T -- "$pending" "$garbage" || return 153
-    sync -f "$BACKUP_DIR" 2>/dev/null || sync || return 153
+    garbage="$(mktemp -d "$BACKUP_DIR/pc-merge-done.XXXXXXXX")" || { pc_merge_note_cleanup cleanup_io; return 153; }
+    mv -T -- "$pending" "$garbage" || { pc_merge_note_cleanup cleanup_io; return 153; }
+    sync -f "$BACKUP_DIR" 2>/dev/null || sync || { pc_merge_note_cleanup cleanup_io; return 153; }
     rm -rf -- "$garbage" || true
     return 0
 }
@@ -131,13 +154,13 @@ pc_merge_command() {
     fi
     # Don't label an ambiguous/mismatched receipt a success, even if the worker exited zero.
     # Conversely, loss of stdout or a worker dying after a durable publication isn't a rollback.
-    pc_merge_data verify-current-commit "$ST_HOME" "$pending" "$work" "$request_id" || { RESTORE_RECOVERY_RETAINED=1; return 153; }
+    pc_merge_data verify-current-commit "$ST_HOME" "$pending" "$work" "$request_id" || { RESTORE_RECOVERY_RETAINED=1; pc_merge_note_cleanup receipt_unverified; return 153; }
     CANCELLATION_COMMITTED=1
     if ! pc_merge_rollback_pending; then
         RESTORE_RECOVERY_RETAINED=1
         leave_cancellation_guard
-        printf 'cleanup_pending=1\n'
-        write_progress 100 "ZIP 합치기 완료 · 정리 대기" "파일은 이미 추가됐어요. 남은 임시 파일은 안전을 확인한 뒤 정리해요. ZIP을 다시 가져올 필요는 없어요." success
+        printf 'cleanup_pending=1\npc_cleanup_reason=%s\n' "$PC_CLEANUP_REASON"
+        write_progress 100 "ZIP 합치기 완료 · 정리 대기" "파일 추가는 끝났어요. $PC_CLEANUP_DETAIL ZIP을 다시 가져올 필요는 없어요." success
         return 0
     fi
     leave_cancellation_guard

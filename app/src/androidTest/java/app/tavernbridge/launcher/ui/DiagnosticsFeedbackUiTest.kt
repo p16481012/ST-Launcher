@@ -86,10 +86,12 @@ class DiagnosticsFeedbackUiTest {
         compose.onNodeWithText("오늘 14:05 진단").assertIsDisplayed()
         compose.onNodeWithText("보고서 복사").assertIsEnabled()
         compose.onNodeWithText("다시 진단").assertIsEnabled()
-        compose.onNodeWithText("저장 공간").assertIsDisplayed()
-        compose.onNodeWithText("Termux 연결").assertIsDisplayed()
-        compose.onNodeWithText("Node.js").assertIsDisplayed()
         compose.captureManagementScreen("review-diagnostic-result", "다시 진단")
+        // These are scrollable result rows, not fixed controls. A short screen
+        // with three-button navigation need not show all three at first paint.
+        listOf("저장 공간", "Termux 연결", "Node.js").forEach {
+            compose.onNodeWithText(it).performScrollTo().assertIsDisplayed()
+        }
         compose.onNodeWithText("추가 검사 12").assertDoesNotExist()
         compose.onNodeWithText("15개 모두").performScrollTo().performClick()
         compose.onNodeWithText("추가 검사 12").performScrollTo().assertIsDisplayed()

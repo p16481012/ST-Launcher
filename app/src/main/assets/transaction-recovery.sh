@@ -16,6 +16,7 @@ GIT_TRANSACTION_MODULES_ID="none"
 GIT_TRANSACTION_NEW_MODULES_ID="none"
 GIT_TRANSACTION_HASH_SAVED=0
 GIT_TRANSACTION_PUBLISHED=0
+TRANSACTION_QUIET_REASON=""
 
 # Give every long writer an inherited, unguessable token before it can touch
 # the installation. /proc environment checks also find reparented descendants
@@ -108,6 +109,7 @@ transaction_process_quiet() {
             while IFS= read -r token; do
                 token="${token#ST_LAUNCHER_WRITER_TOKEN=}"
                 if [[ "$token" =~ ^[0-9a-f]{32}$ && -n "${tokens[$token]:-}" ]]; then
+                    TRANSACTION_QUIET_REASON=writer_active
                     echo "이전 작업의 하위 프로세스가 아직 실행 중입니다. 종료 후 점검·복구를 다시 실행해 주세요." >&2
                     return 1
                 fi
@@ -121,8 +123,12 @@ transaction_process_quiet() {
         [[ "$state" != Z ]] || return 0
         [[ "$now" == "$started" ]] || continue
         [[ -z "${termux_ancestors[$pid:$started]:-}" ]] || return 0
+        # A short-lived same-UID process may still be exiting. Give this one
+        # PID a bounded retry; only the normal identity/token checks can clear it.
+        if (( attempt == 1 )); then sleep 0.05; continue; fi
         break
     done
+    TRANSACTION_QUIET_REASON=process_unverified
     echo "이전 작업의 하위 프로세스 종료를 확인하지 못했습니다. Termux 작업이 끝난 뒤 다시 시도해 주세요." >&2
     return 1
 }
@@ -130,6 +136,7 @@ transaction_process_quiet() {
 transaction_writers_quiet() {
     local work="$1" marker token cutoff earliest="" started proc owner environment own_uid done pid gate
     local -A tokens=() termux_ancestors=()
+    TRANSACTION_QUIET_REASON=writer_record
     for marker in "$work"/writer-*.env; do
         [[ -e "$marker" || -L "$marker" ]] || continue
         [[ -f "$marker" && ! -L "$marker" && "$(stat -c %s "$marker")" -le 256 ]] || return 1
@@ -150,6 +157,7 @@ transaction_writers_quiet() {
             # Between fork and exec the child need not expose its token yet.
             # Its recorded PID/lifetime still proves that it can start writing.
             if process_identity_live "$pid" "$started"; then
+                TRANSACTION_QUIET_REASON=writer_active
                 echo "이전 작업 프로세스가 아직 실행 중입니다. 종료 후 점검·복구를 다시 실행해 주세요." >&2
                 return 1
             fi
@@ -160,7 +168,8 @@ transaction_writers_quiet() {
         tokens["$token"]=1
         if [[ -z "$earliest" ]] || (( 10#$cutoff < 10#$earliest )); then earliest="$cutoff"; fi
     done
-    (( ${#tokens[@]} )) || return 0
+    if (( ! ${#tokens[@]} )); then TRANSACTION_QUIET_REASON=""; return 0; fi
+    TRANSACTION_QUIET_REASON=process_unverified
     own_uid="$(id -u)" || return 1
     while IFS= read -r proc; do
         [[ "$proc" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]] && termux_ancestors["$proc"]=1
@@ -170,12 +179,14 @@ transaction_writers_quiet() {
     done
     # Only after proving no tagged descendant survives may subsequent checks
     # take the cheap completion path. A mere parent wait()/exit is not proof.
+    TRANSACTION_QUIET_REASON=cleanup_io
     for token in "${!tokens[@]}"; do
         done="$work/writer-$token.done"
         (set -C; printf '%s\n' "$token" > "$done") || return 1
         sync -f "$done" 2>/dev/null || sync || return 1
     done
     sync -f "$work" 2>/dev/null || sync || return 1
+    TRANSACTION_QUIET_REASON=""
     return 0
 }
 

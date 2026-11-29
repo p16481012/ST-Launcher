@@ -13,10 +13,13 @@ internal object LauncherErrorCode {
             ?: fallback(exitCode, androidErrorCode)
     }
 
-    fun withoutProtocolLines(text: String): String = text.lineSequence()
-        .filterNot { protocolLine.matches(it.trim()) }
-        .joinToString("\n")
-        .trim()
+    fun withoutProtocolLines(text: String): String {
+        val detail = text.lineSequence().filterNot { protocolLine.matches(it.trim()) || it.startsWith("pc_cleanup_reason=") }
+            .joinToString("\n").trim()
+        // Current managers include a plain-language line; don't duplicate it.
+        return detail.ifBlank { text.lineSequence().filter { it.startsWith("pc_cleanup_reason=") }
+            .mapNotNull { pcMergeCleanupDetail(it.substringAfter('=')) }.firstOrNull().orEmpty() }
+    }
 
     fun recommendation(code: String): String = when (code) {
         "" -> ""

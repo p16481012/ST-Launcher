@@ -18,6 +18,7 @@ class PcZipProtocolTest {
         val fresh = initial.copy(installation = "c".repeat(64), name = "")
         assertEquals(fresh.copy(name = initial.name, checking = true), initial.refreshFrom(fresh))
         assertNull(initial.refreshFrom(fresh.copy(archive = "d".repeat(64))))
+        assertEquals(true,initial.copy(fromEncrypted=true).refreshFrom(fresh)?.fromEncrypted)
     }
     @Test fun mappedUsersAndSafeCounts() {
         val p = parsePcZipPreview(output)
@@ -34,8 +35,10 @@ class PcZipProtocolTest {
         }
     }
     @Test fun handlesDetailedExclusionsAndDoesNotTreatUnknownImpactAsZero() {
-        val detail = output + "\nrelation\tgroups\t1\nexcluded\tsettings\t1\nexcluded\tother\t2"
+        val detail = output + "\nrelation\tgroups\t1\nrelation_reason\tmember_missing\t1\nexcluded\tsettings\t1\nexcluded\tother\t2"
         assertEquals(mapOf("groups" to 1),parsePcZipPreview(detail).relations)
+        assertEquals(mapOf("member_missing" to 1),parsePcZipPreview(detail).relationReasons)
+        assertTrue(runCatching { parsePcZipPreview(detail+"\nrelation_reason\tchat_not_registered\t1") }.isFailure)
         assertEquals(2,parsePcZipPreview(detail).exclusions["other"])
         assertNull(parsePcZipPreview(detail).impact)
         assertEquals(false,parsePcZipPreview(detail+"\nreplace_impact\tunknown").impact?.known)

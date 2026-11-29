@@ -62,7 +62,21 @@ internal class SharedImportStaging(private val context: Context) {
     /** Library imports apply a smaller per-format cap even if a document provider omits SIZE.
      * Hash exactly the original bytes being copied, not a subsequent read of shared Download. */
     suspend fun copyLimited(source: Uri, backup: Boolean, maxBytes: Long, digest: java.security.MessageDigest?,
-        onProgress: (CopyProgress) -> Unit = {}): Transfer = withContext(Dispatchers.IO) {
+        onProgress: (CopyProgress) -> Unit = {}): Transfer {
+        var published: Transfer? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                copyToDownloads(source, backup, maxBytes, digest, onProgress).also { published = it }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // Cancellation while returning to Main can otherwise lose the completed Download URI.
+            published?.let { transfer -> withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { remove(transfer) } }
+            throw cancelled
+        }
+    }
+
+    private suspend fun kotlinx.coroutines.CoroutineScope.copyToDownloads(source: Uri, backup: Boolean, maxBytes: Long,
+        digest: java.security.MessageDigest?, onProgress: (CopyProgress) -> Unit): Transfer {
         require(maxBytes in 1L..BackupTransferLimits.MAX_BYTES)
         val operation = currentCoroutineContext().operationCancellationControl()
         operation?.checkpoint()
@@ -75,7 +89,7 @@ internal class SharedImportStaging(private val context: Context) {
             runCatching { reading.get()?.close() }
             runCatching { writing.get()?.close() }
         } }
-        try {
+        return try {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw IllegalStateException("파일 가져오기는 Android 10 이상에서 지원합니다.")
         }
@@ -102,8 +116,10 @@ internal class SharedImportStaging(private val context: Context) {
         val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Download 폴더에 임시 파일을 만들지 못했습니다.")
         val transfer = Transfer(target, name)
-        pending.edit().putString(target.toString(), "${System.currentTimeMillis()}|$name").commit()
         try {
+            check(pending.edit().putString(target.toString(), "${System.currentTimeMillis()}|$name").commit()) {
+                "임시 ZIP의 정리 기록을 남기지 못해 공유를 중단했어요."
+            }
             val coroutine = currentCoroutineContext()
             resolver.openAssetFileDescriptor(source, "r", providerCancellation)?.use { descriptor ->
               descriptor.createInputStream().use { input ->
@@ -143,7 +159,9 @@ internal class SharedImportStaging(private val context: Context) {
                 } ?: error("임시 파일에 쓸 수 없습니다.")
               }
             } ?: error("선택한 파일을 읽을 수 없습니다.")
-            resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            check(resolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) == 1) {
+                "임시 파일을 Termux에 전달하지 못했어요."
+            }
             operation?.checkpoint()
             transfer
         } catch (error: Exception) {

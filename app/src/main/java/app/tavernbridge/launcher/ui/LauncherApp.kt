@@ -234,7 +234,7 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
     val localStarted = rememberSaveable(localTransfer?.key) { System.currentTimeMillis() }
     if (localTransfer != null && showLocalProgress && !localFolded) {
         WorkingOverlay(localTransfer.work.phase, localTransfer.work, localStarted, localTransfer.work.cancellationRequested,
-            onCancel = if (localTransfer.encrypted) viewModel::cancelEncryptedBackup else viewModel::cancelBackupTransfer,
+            onCancel = if (localTransfer.encrypted) ({ viewModel.cancelEncryptedBackup() }) else viewModel::cancelBackupTransfer,
             onFold = { localFolded = true })
     }
     EntryRequestDialog(state.pendingEntry, viewModel.entryActionGate(), viewModel::confirmEntryAction, viewModel::dismissEntryAction)

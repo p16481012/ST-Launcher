@@ -761,7 +761,10 @@ class LauncherRepository(private val context: Context) {
         return dispatchStagedTransfer(transfer, "import-backup ${shellQuote(transfer.name)}", 45 * 60_000L)
     }
 
-    internal suspend fun stagePcZip(uri: Uri) = stageTransfer(uri, backup = true, progressOperation = "import-preview")
+    internal suspend fun stagePcZip(uri: Uri, operation: String = "import-preview") =
+        stageTransfer(uri, backup = true, progressOperation = operation)
+    internal suspend fun importIntoEmptyInstallation(file: SharedImportStaging.Transfer) =
+        dispatchStagedTransfer(file, "import-backup ${shellQuote(file.name)} '' empty-install-only", 45 * 60_000L)
     internal suspend fun pcZipName(uri: Uri) = importStaging.displayNameCancellable(uri).filterNot { it.isISOControl() }.take(180)
     internal fun discardPcZip(file: SharedImportStaging.Transfer) = importStaging.remove(file)
 

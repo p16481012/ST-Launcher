@@ -1,10 +1,20 @@
 package app.tavernbridge.launcher.termux
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TermuxCommandResultTest {
+    @Test fun committedMergeCleanupAndBlockedMutationHaveDifferentOutcomes() {
+        val pending = mapOf("cleanup_pending" to "1", "pc_cleanup_reason" to "process_unverified")
+        assertTrue(committedPcMergeMessage(2, pending).contains("합치기는 완료됐고"))
+        assertTrue(committedPcMergeMessage(2, pending).contains("파일 쓰기를 끝냈는지"))
+        assertFalse(committedPcMergeMessage(2,emptyMap()).contains("정리"))
+        val detail = LauncherErrorCode.withoutProtocolLines("error_code=RESTORE_ROLLBACK_REQUIRED\npc_cleanup_reason=writer_active")
+        assertTrue(detail.contains("아직 실행 중"))
+        assertEquals("",LauncherErrorCode.withoutProtocolLines("pc_cleanup_reason=unexpected"))
+    }
     @Test fun partialExtensionFailureRetainsCodeReceiptAndCompletionCount() {
         val failure = TermuxCommandResult("id", "", "원본이 바뀌었어요.\nerror_code=EXTENSION_CHANGED", 75, -1, "")
         val batch = failure.inFailedExtensionBatch(1, 4, "대상\n확장")

@@ -72,7 +72,7 @@ function zipBytes(fd,e,limit) {
     if(b.length!==e.bytes||crc(b)!==e.crc32)fail(20,'ZIP 항목의 내용이 손상되었어요.');
     return b;
 }
-function groupInfo(bytes,stem) {
+function groupInfo(bytes,stem,definition=false) {
     if(!bytes)return null;
     try{
         const g=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
@@ -87,7 +87,9 @@ function groupInfo(bytes,stem) {
         const disabled=g.disabled_members===undefined?[]:g.disabled_members;
         const valid=Array.isArray(g.members)&&Array.isArray(disabled)&&g.members.length+disabled.length<=8192;
         const members=valid?[...new Set([...g.members,...disabled])]:[];
-        return {ids,members,valid:valid&&(g.id===undefined||key(g.id)===stem)&&members.every(x=>part(x)&&/\.png$/i.test(x))};
+        if(definition){delete g.chats;delete g.chat_id;}
+        return {ids,members,listed:definition?new Set(chats.map(key)):undefined,definition:definition?g:undefined,
+            valid:valid&&(g.id===undefined||key(g.id)===stem)&&members.every(x=>part(x)&&/\.png$/i.test(x))};
     }catch{return null;}
 }
 function omittedKind(rel) {
@@ -190,26 +192,34 @@ function relationships(install,fd,rows,mapping,update) {
         const atKey=key(to,name);if(orphans.has(atKey))return orphans.get(atKey);
         const folder='data/'+to+'/chats/'+stem(name);
         const result=withDir(install,folder,p=>{const h=fs.opendirSync(p);try{return h.readSync()?'nonempty':'empty';}finally{h.closeSync();}});
-        update('chat-dir',folder,result);const conflict=result!=='empty'&&result!=='absent';orphans.set(atKey,conflict);return conflict;
+        update('chat-dir',folder,result);
+        const reason=result==='nonempty'?'owner_ambiguous':['empty','absent'].includes(result)?'':'relationship_unverified';
+        orphans.set(atKey,reason);return reason;
     }
     function card(u,name) {
-        if(!part(name))return {ok:false,known:false};
+        if(!part(name))return {ok:false,reason:'relationship_unverified'};
         const k=key(u,name);if(ownership.has(k))return ownership.get(k);
         const to=mapping.get(u),rel='data/'+to+'/characters/'+name,t=info(install,rel),e=cards.get(k);
-        let ok=!t.blocked,known=false;
-        if(ok&&t.s){
-            ok=false;
-            if(t.s.isFile()&&e&&e.bytes===Number(t.s.size)&&e.bytes<=cardLimit){
+        let ok=false,reason='relationship_unverified';
+        if(!t.blocked&&!t.s){
+            const orphanReason=orphan(to,name);
+            ok=!orphanReason;reason=e?orphanReason:'member_missing';
+        }else if(t.s?.isFile()&&e){
+            if(e.bytes!==Number(t.s.size))reason='member_conflict';
+            else if(e.bytes<=cardLimit){
                 const onPhone=liveBytes(install,rel,t.s,cardLimit);
                 // A ZIP central-directory CRC alone is not proof the character is the same.
-                if(onPhone&&crc(onPhone)===e.crc32){const pc=zipBytes(fd,e,cardLimit);ok=!!pc&&onPhone.equals(pc);}
+                if(onPhone&&crc(onPhone)!==e.crc32)reason='member_conflict';
+                else if(onPhone){const pc=zipBytes(fd,e,cardLimit);if(pc){ok=onPhone.equals(pc);reason=ok?'':'member_conflict';}}
             }
-            known=ok;
-        }else if(ok){ok=!orphan(to,name);known=ok&&!!e;}
-        const state={ok,known};update('owner',rel,revision(t.s),ok,known);ownership.set(k,state);return state;
+        }
+        // A card absent on both sides can still admit loose 1:1 chats if its
+        // phone chat folder is clear. A group needs actual, verified members.
+        const state={ok,reason};update('owner',rel,revision(t.s),ok,reason);ownership.set(k,state);return state;
     }
     // Index the ZIP group->chat edges individually. Ambiguous ownership protects
     // only the affected groups/chats, not all groups of the same account.
+    const unknownPcIds=new Set(),duplicateGroups=new Set();
     let groupBudget=128*1024*1024;
     let scanned=0;const groupRows=rows.filter(r=>r.k==='groups'&&mapping.get(r.u));
     for(const r of groupRows){
@@ -217,7 +227,9 @@ function relationships(install,fd,rows,mapping,update) {
         const name=r.rel.slice(7,-5),k=key(r.u,name);
         const b=r.e.bytes<=groupBudget?zipBytes(fd,r.e,groupLimit):null;groupBudget-=b?.length||0;
         const parsed=groupInfo(b,name),ids=parsed?.ids||new Set([name]);
-        groups.set(k,{r,name,parsed,ids,ok:false});
+        if(!parsed)unknownPcIds.add(r.u);
+        if(groups.has(k))duplicateGroups.add(k);
+        groups.set(k,{r,name,parsed,ids,reason:'relationship_unverified'});
         for(const chat of ids){const c=key(r.u,chat);groupOwners.set(c,groupOwners.has(c)?null:k);}
     }
     // A different phone group may already own the same chat ID, even if its
@@ -232,8 +244,34 @@ function relationships(install,fd,rows,mapping,update) {
                 if(!part(ent.name)||!ent.isFile()||++count>8192)return 'unconfirmed';
                 const gr=rel+'/'+ent.name,s=info(install,gr).s;
                 if(!s?.isFile()||s.size>BigInt(Math.min(groupLimit,budget)))return 'unconfirmed';
-                budget-=Number(s.size);const name=ent.name.slice(0,-5),g=groupInfo(liveBytes(install,gr,s,groupLimit),name);
+                const name=ent.name.slice(0,-5),k=key(u,name),incoming=groups.get(k);
+                budget-=Number(s.size);const bytes=liveBytes(install,gr,s,groupLimit),g=groupInfo(bytes,name,!!incoming);
                 if(!g)return 'unconfirmed';
+                if(incoming){
+                    if(incoming.live||incoming.r.rel!==('groups/'+ent.name))duplicateGroups.add(k);
+                    // Only compare one matching metadata pair at a time; the ZIP
+                    // and phone scans retain only bounded ownership information.
+                    let reason='relationship_unverified',allowed=null;
+                    if(incoming.parsed?.valid&&g.valid){
+                        const pc=zipBytes(fd,incoming.r.e,groupLimit);
+                        if(pc&&bytes.equals(pc))reason='';
+                        else if(pc){
+                            reason='definition_changed';
+                            if(g.definition.id!==undefined){
+                                const other=groupInfo(pc,name,true);
+                                // All fields except the two chat pointers must match,
+                                // including unknown extension data and array ordering.
+                                try{if(require('util').isDeepStrictEqual(other.definition,g.definition)){
+                                    // A stale active pointer still reserves an ID for
+                                    // collision detection; it does not register a chat.
+                                    allowed=new Set([...other.listed].filter(cid=>g.listed.has(cid)));
+                                    reason=unknownPcIds.has(u)?'relationship_unverified':'';
+                                }}catch(e){if(!(e instanceof RangeError)&&e.name!=='RangeError')throw e;reason='relationship_unverified';}
+                            }
+                        }
+                    }
+                    incoming.live={revision:revision(s),reason,allowed};
+                }
                 for(const cid of g.ids){const c=key(u,cid);if(!groupOwners.has(c))continue;
                     liveOwners.set(c,liveOwners.has(c)?null:key(u,name));}
             }}finally{h.closeSync();}return 'known';
@@ -242,23 +280,27 @@ function relationships(install,fd,rows,mapping,update) {
     }
     for(const [k,g] of groups){
         const {r,parsed}=g,to=mapping.get(r.u),rel='data/'+to+'/'+r.rel,t=info(install,rel);
-        let ok=!!parsed?.valid&&!t.blocked&&!unknownPhone.has(r.u);
-        if(ok&&t.s){
-            // An identical group definition may receive missing chats. A
-            // different definition at the same path never receives PC chats.
-            const bytes=t.s.isFile()&&Number(t.s.size)===r.e.bytes&&liveBytes(install,rel,t.s,groupLimit);
-            const pc=bytes&&zipBytes(fd,r.e,groupLimit);ok=!!pc&&bytes.equals(pc);
+        let reason=!parsed?.valid||t.blocked||unknownPhone.has(r.u)?'relationship_unverified':'';
+        if(duplicateGroups.has(k))reason='owner_ambiguous';
+        if(!reason&&(t.s||g.live)){
+            if(g.live?.revision!==revision(t.s))fail(73,'그룹을 확인하는 중 대상이 바뀌었어요.');
+            reason=g.live.reason;
         }
-        if(ok)ok=parsed.members.every(name=>card(r.u,name).known);
-        if(ok)for(const chat of g.ids){
+        if(!reason)for(const name of parsed.members){reason=card(r.u,name).reason;if(reason)break;}
+        if(!reason)for(const chat of g.ids){
             const c=key(r.u,chat);
-            if(groupOwners.get(c)!==k||(liveOwners.has(c)&&liveOwners.get(c)!==k)){ok=false;break;}
-            if(!t.s){const gc=info(install,'data/'+to+'/group chats/'+chat+'.jsonl');if(gc.blocked||gc.s){ok=false;break;}}
+            if(groupOwners.get(c)!==k||(liveOwners.has(c)&&liveOwners.get(c)!==k)){reason='owner_ambiguous';break;}
+            if(!t.s){const gc=info(install,'data/'+to+'/group chats/'+chat+'.jsonl');if(gc.blocked||gc.s){reason=gc.blocked?'relationship_unverified':'owner_ambiguous';break;}}
         }
-        g.ok=ok;update('group',rel,revision(t.s),ok);
+        g.reason=reason;update('group',rel,revision(t.s),reason);
     }
-    return {card,orphan,group:(u,name)=>!!groups.get(key(u,name))?.ok,
-        groupChat:(u,name)=>!!groups.get(groupOwners.get(key(u,name)))?.ok};
+    return {card,orphan,group:(u,name)=>groups.get(key(u,name))?.reason??'relationship_unverified',
+        groupChat:(u,name)=>{
+            const c=key(u,name),k=groupOwners.get(c),g=groups.get(k);
+            if(!g)return k===null?'owner_ambiguous':'relationship_unverified';
+            if(g.reason)return g.reason;
+            return g.live?.allowed&&!g.live.allowed.has(name)?'chat_not_registered':'';
+        }};
 }
 // Informational only: replacement ignores the merge account mapping. Never use
 // these counts to authorize a write. Only report layouts whose data/ root we
@@ -341,7 +383,7 @@ function planOpen(install,archive,z,fd,stamp,enc,expectedTarget,work,free) {
         if(!layout.sources.includes(src)||typeof to!=='string'||(to&&(!targets.includes(to)||destinations.has(to))))fail(151,'대상 사용자를 하나씩 다르게 선택해 주세요.');
         if(to)destinations.add(to);
     }
-    const h=crypto.createHash('sha256'), counts={}, selected=[], snapshot=[], reasons={};
+    const h=crypto.createHash('sha256'), counts={}, selected=[], snapshot=[], reasons={},reasonCounts={};
     const rootId=id(stat(install));
     const includeAvatars=process.env.ST_PC_INCLUDE_AVATARS!=='0';
     const update=(...parts)=>h.update(JSON.stringify(parts)+'\n');update(rootId,includeAvatars);
@@ -360,9 +402,9 @@ function planOpen(install,archive,z,fd,stamp,enc,expectedTarget,work,free) {
         if(!preserve){
             if(r.k==='characters'&&owners.orphan(to,r.rel.slice(11)))why='character_conflict';
             if(r.k==='chats'&&!owners.card(r.u,r.rel.split('/')[1]+'.png').ok)why='character_conflict';
-            if(r.k==='groups'&&!owners.group(r.u,r.rel.slice(7,-5)))why='group_conflict';
-            if(r.k==='group_chats'&&!owners.groupChat(r.u,r.rel.slice(12,-6)))why='group_conflict';
-            if(why){preserve=true;relations++;reasons[r.k]=(reasons[r.k]||0)+1;}
+            if(r.k==='groups')why=owners.group(r.u,r.rel.slice(7,-5));
+            if(r.k==='group_chats')why=owners.groupChat(r.u,r.rel.slice(12,-6));
+            if(why){preserve=true;relations++;reasons[r.k]=(reasons[r.k]||0)+1;reasonCounts[why]=(reasonCounts[why]||0)+1;}
         }
         update(r.e.path,rel,targetRev,preserve,why);
         const c=counts[r.k]||(counts[r.k]=[0,0]);
@@ -391,6 +433,7 @@ function planOpen(install,archive,z,fd,stamp,enc,expectedTarget,work,free) {
         for(const u of targets)console.log('target\t'+b64(u));
         for(const [k,c] of Object.entries(counts))console.log(['kind',k,...c].join('\t'));
         for(const [k,n] of Object.entries(reasons))console.log(['relation',k,n].join('\t'));
+        for(const [k,n] of Object.entries(reasonCounts))console.log(['relation_reason',k,n].join('\t'));
         const included=new Set(layout.rows.map(r=>r.e.path)),excluded={};
         if(omittedAvatars)excluded.avatars=omittedAvatars;
         for(const e of z.entries)if(!e.isDirectory&&!included.has(e.path)){

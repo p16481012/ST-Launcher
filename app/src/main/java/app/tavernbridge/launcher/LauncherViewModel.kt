@@ -34,6 +34,10 @@ import app.tavernbridge.launcher.model.TavernFileEntry
 import app.tavernbridge.launcher.model.EncryptedBackupMode
 import app.tavernbridge.launcher.model.EncryptedBackupPhase
 import app.tavernbridge.launcher.model.EncryptedBackupState
+import app.tavernbridge.launcher.model.AuthenticatedRestoreRoute
+import app.tavernbridge.launcher.model.AuthenticatedZipLease
+import app.tavernbridge.launcher.model.encryptedRestoreHold
+import app.tavernbridge.launcher.model.handoffAuthenticatedZip
 import app.tavernbridge.launcher.model.withPausedServer
 import app.tavernbridge.launcher.model.ServerResumeStatus
 import app.tavernbridge.launcher.model.BackupTransferAction
@@ -50,6 +54,7 @@ import app.tavernbridge.launcher.model.operationFailureSummary
 import app.tavernbridge.launcher.model.checkCompletedOperation
 import app.tavernbridge.launcher.model.OperationCancellationControl
 import app.tavernbridge.launcher.model.UserOperationCancelled
+import app.tavernbridge.launcher.model.operationCancellationControl
 import app.tavernbridge.launcher.model.cancellationTarget
 import app.tavernbridge.launcher.model.validOperationId
 import app.tavernbridge.launcher.model.operationCheckpoint
@@ -130,6 +135,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val pcZipScreen = MutableStateFlow<app.tavernbridge.launcher.data.PcZipPreview?>(null)
     internal val pcZipPreview = pcZipScreen.asStateFlow()
     private var pcZipFile: app.tavernbridge.launcher.data.SharedImportStaging.Transfer? = null
+    private var pcZipReading: app.tavernbridge.launcher.data.SharedImportStaging.Transfer? = null
     private var pcZipGeneration = 0L
     internal val dataLibrary get() = repository.dataLibrary
     internal fun runLibrary(action: app.tavernbridge.launcher.data.LibraryWrite) {
@@ -160,7 +166,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private var encryptedBackupJob: Job? = null
     private var encryptedBackupSource: Uri? = null
     private var encryptedBackupPassword: CharArray? = null
-    private var decryptedBackupFile: java.io.File? = null
+    private val authenticatedZip = AuthenticatedZipLease<java.io.File> { encryptedBackupFiles.remove(it) }
+    private var authenticatedZipExpiry: Job? = null
     private var selectionListGeneration = 0L
     private var versionListGeneration = 0L
     private var extensionListGeneration = 0L
@@ -1732,7 +1739,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         pcZipScreen.value = null
         val file = pcZipFile ?: return
         pcZipFile = null
-        viewModelScope.launch(Dispatchers.IO) { repository.discardPcZip(file) }
+        if (pcZipReading != file) viewModelScope.launch(Dispatchers.IO) { repository.discardPcZip(file) }
     }
 
     internal fun beginPcZip(uri: Uri) {
@@ -1742,18 +1749,32 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         perform("import-preview", "ZIP 미리보기", "ZIP 내용을 확인했어요. 아직 휴대폰 파일은 바꾸지 않았어요.") {
             val name = repository.pcZipName(uri)
             val file = repository.stagePcZip(uri)
-            var retained = false
-            try {
-                val (preview, result) = repository.previewPcZip(file, null)
-                if (generation == pcZipGeneration) {
-                    pcZipFile = file
-                    pcZipScreen.value = preview.copy(name = name)
-                    retained = true
-                }
-                result
-            } finally {
-                if (!retained) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { repository.discardPcZip(file) }
+            reviewStagedPcZip(file, name, generation)
+        }
+    }
+
+    private suspend fun reviewStagedPcZip(file: app.tavernbridge.launcher.data.SharedImportStaging.Transfer,
+        name: String, generation: Long, fromEncrypted: Boolean = false): TermuxCommandResult =
+        withPcZipReader(file) {
+            val (preview, result) = repository.previewPcZip(file, null)
+            if (generation == pcZipGeneration) {
+                pcZipFile = file
+                pcZipScreen.value = preview.copy(name = name, fromEncrypted = fromEncrypted)
             }
+            result
+        }
+
+    private suspend fun <T> withPcZipReader(file: app.tavernbridge.launcher.data.SharedImportStaging.Transfer,
+        read: suspend () -> T): T {
+        pcZipReading = file
+        try { return read() }
+        finally {
+            // Only a terminal callback relinquishes Termux's reader. Missing callbacks leave
+            // an owned MediaStore record for idle cleanup instead of unlinking a live input.
+            val stillDispatched = currentCoroutineContext().operationCancellationControl()?.dispatchedOperation == "import-preview"
+            if (stillDispatched && pcZipFile == file) closePcZip()
+            pcZipReading = null
+            if (!stillDispatched && pcZipFile != file) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { repository.discardPcZip(file) }
         }
     }
 
@@ -1789,7 +1810,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         pcZipScreen.value = current.copy(checking = true)
         perform("import-preview", if (impact) "교체 범위 확인" else "넣을 곳 확인", "ZIP 미리보기를 갱신했어요.",
             onFinished = { if (generation == pcZipGeneration) pcZipScreen.value = pcZipScreen.value?.copy(checking = false) }) {
-            try {
+            withPcZipReader(file) { try {
                 val (preview, result) = repository.previewPcZip(file, mapping, impact, current.archive, includeAvatars)
                 if (generation == pcZipGeneration && file == pcZipFile) {
                     pcZipScreen.value = current.refreshFrom(preview)
@@ -1800,7 +1821,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
                 if (errorCodeFrom(e.userMessage()) == "IMPORT_ARCHIVE_CHANGED" &&
                     generation == pcZipGeneration && file == pcZipFile) closePcZip()
                 throw e
-            }
+            } }
         }
     }
 
@@ -1833,9 +1854,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
             successMessageForResult = { result ->
                 val counts = result.stdout.lineSequence().associate { it.substringBefore('=') to it.substringAfter('=', "") }
                 val text = if (replace) "확인한 ZIP으로 교체했어요."
-                    else "파일 ${counts["added"]?.toIntOrNull() ?: preview.added}개를 추가했어요. " + if (counts["cleanup_pending"] == "1")
-                        "합치기는 완료됐고 임시 파일은 안전을 확인한 뒤 정리해요. ZIP을 다시 가져올 필요는 없어요."
-                    else "기존 파일은 덮어쓰지 않았어요."
+                    else app.tavernbridge.launcher.termux.committedPcMergeMessage(counts["added"]?.toIntOrNull() ?: preview.added, counts)
                 maintenanceMessage(text, result)
             }) {
             try {
@@ -3114,7 +3133,10 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
                         lastOperationResult = operationSummary(operation, "암호화 백업 저장", "암호화 백업을 저장했습니다. 원본 ZIP은 유지했습니다.", true, started)) }
                     encryptedBackupSource = null
                 } else {
-                    decryptedBackupFile = encryptedBackupFiles.decrypt(source, password, progress)
+                    val file = encryptedBackupFiles.decrypt(source, password, progress)
+                    authenticatedZip.accept(file)
+                    encryptedBackupSource = null
+                    expireAuthenticatedZip(transfer.id, file)
                     mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.RESTORE_CONFIRM),
                         lastOperationResult = operationSummary(operation, "암호화 백업 인증", "암호화 백업 인증을 마쳤습니다. 아직 설치 데이터는 복원하지 않았습니다.", true, started)) }
                 }
@@ -3132,36 +3154,80 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         encryptedBackupJob?.invokeOnCompletion { password.fill('\u0000') }
     }
 
-    fun cancelEncryptedBackup() {
-        if (state.value.encryptedBackup?.phase == EncryptedBackupPhase.RUNNING) { encryptedBackupJob?.cancel(); return }
+    fun cancelEncryptedBackup(id: String? = state.value.encryptedBackup?.id) {
+        val transfer = state.value.encryptedBackup?.takeIf { it.id == id } ?: return
+        if (transfer.phase == EncryptedBackupPhase.RUNNING) { encryptedBackupJob?.cancel(); return }
+        if (transfer.phase == EncryptedBackupPhase.CHECK_RESTORE) encryptedBackupJob?.cancel()
         encryptedBackupPassword?.fill('\u0000'); encryptedBackupPassword = null
         encryptedBackupSource = null
-        encryptedBackupFiles.remove(decryptedBackupFile); decryptedBackupFile = null
+        authenticatedZipExpiry?.cancel()
+        authenticatedZip.discard()
         mutableState.update { it.copy(encryptedBackup = null) }
     }
 
-    fun restoreDecryptedBackup(backupBefore: Boolean) {
-        val file = decryptedBackupFile ?: return
-        if (state.value.encryptedBackup?.phase != EncryptedBackupPhase.RESTORE_CONFIRM || state.value.isWorking) return
-        if (state.value.environment.processRunning) { showMessage("복원하기 전에 서버를 종료해 주세요."); return }
-        mutableState.update { it.copy(encryptedBackup = null) }
-        if (commandEntryBlocked()) { encryptedBackupFiles.remove(file); decryptedBackupFile = null; return }
-        decryptedBackupFile = null; encryptedBackupSource = null
-        perform("import-backup", "암호화 백업 복원", "암호화 백업의 복원을 완료했습니다. 원본 암호화 파일은 유지했습니다.",
-            onFinished = { encryptedBackupFiles.remove(file) }) {
+    private fun expireAuthenticatedZip(id: String, file: java.io.File) {
+        authenticatedZipExpiry?.cancel()
+        authenticatedZipExpiry = viewModelScope.launch {
+            delay(15 * 60_000L)
+            if (state.value.encryptedBackup?.id == id && authenticatedZip.current === file) {
+                cancelEncryptedBackup()
+                showMessage("15분 동안 전달하지 않아 앱 안의 복호화 ZIP을 정리했어요. 암호화 원본은 그대로예요.")
+            }
+        }
+    }
+
+    internal fun continueAuthenticatedRestore(id: String, consent: AuthenticatedRestoreRoute) {
+        val transfer = state.value.encryptedBackup?.takeIf { it.id == id && it.phase == EncryptedBackupPhase.RESTORE_CONFIRM } ?: return
+        val file = authenticatedZip.current ?: return
+        fun retry(detail: String) {
+            if (authenticatedZip.current !== file) return
+            mutableState.update { it.copy(encryptedBackup = transfer.copy(error = detail)) }
+            expireAuthenticatedZip(id, file)
+        }
+        if (state.value.isWorking || refreshJob?.isActive == true) {
+            retry("진행 중인 확인이 끝난 뒤 다시 눌러 주세요."); return
+        }
+        authenticatedZipExpiry?.cancel()
+        mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.CHECK_RESTORE, error = "")) }
+        encryptedBackupJob = viewModelScope.launch {
             try {
-                val result = protectBeforeReplacement(backupBefore, { backupBeforeReplacement("import-backup") }) {
-                    repository.importBackup(encryptedBackupFiles.uri(file))
+                // Never trust an old "not installed" result to authorize a restore.
+                val fresh = repository.inspect()
+                if (state.value.encryptedBackup?.id != id || authenticatedZip.current !== file) return@launch
+                mutableState.update { it.copy(environment = fresh, termuxSetup = repository.termuxSetupState(), environmentChecked = true) }
+                encryptedRestoreHold(fresh, consent)?.let { retry(it); return@launch }
+                val review = consent == AuthenticatedRestoreRoute.REVIEW
+                closePcZip()
+                val generation = pcZipGeneration
+                mutableState.update { it.copy(encryptedBackup = null) }
+                // Until a shared copy actually exists, a refused entry or transient staging failure is retryable.
+                var stagingFailure: String? = null
+                perform(if (review) "import-preview" else "import-backup",
+                    if (review) "암호화 백업 미리보기" else "암호화 백업 새로 복원",
+                    if (review) "ZIP 내용을 확인했어요. 아직 설치 자료는 바꾸지 않았어요." else "전체 설치를 복원했어요. 원본 암호화 파일은 유지했어요.",
+                    onEntryBlocked = { retry("작업을 시작하지 못했어요. 연결 상태를 확인한 뒤 다시 눌러 주세요.") },
+                    onFinished = {
+                        val failure = stagingFailure
+                        if (failure != null && generation == pcZipGeneration && state.value.section in setOf(MainSection.SETUP, MainSection.BACKUPS)) retry(failure)
+                        else authenticatedZip.discard(file)
+                    }) {
+                    handoffAuthenticatedZip(consent,
+                        stage = { repository.stagePcZip(encryptedBackupFiles.uri(file), if (review) "import-preview" else "import-backup") },
+                        review = { reviewStagedPcZip(it, "인증한 암호화 백업", generation, fromEncrypted = true) },
+                        install = repository::importIntoEmptyInstallation,
+                        releasePrivate = { authenticatedZip.discard(file) },
+                        retryable = { if (!operationCancellationRequested) stagingFailure = it.userMessage() })
                 }
-                if (result.isSuccess) refreshBackupListAfterOperation()
-                result
-            } finally { encryptedBackupFiles.remove(file) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { retry(error.userMessage()) }
         }
     }
 
     override fun onCleared() {
         encryptedBackupPassword?.fill('\u0000'); encryptedBackupPassword = null
-        encryptedBackupFiles.remove(decryptedBackupFile); decryptedBackupFile = null
+        authenticatedZip.discard()
+        pcZipFile?.takeUnless { it == pcZipReading }?.let { repository.discardPcZip(it) }
+        pcZipFile = null
         super.onCleared()
     }
 
@@ -3328,12 +3394,13 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         retryAction: RetryAction = RetryAction.NONE,
         backupRequest: BackupRequest? = null,
         onFinished: () -> Unit = {},
+        onEntryBlocked: () -> Unit = onFinished,
         allowRuntimeSyncOffer: Boolean = false,
         onRefreshChecked: ((Boolean) -> Unit)? = null,
         partialNotice: () -> String = { "" },
         block: suspend () -> TermuxCommandResult,
     ) {
-        if (commandEntryBlocked(requireManager = operation != "connect-manager")) { onFinished(); return }
+        if (commandEntryBlocked(requireManager = operation != "connect-manager")) { onEntryBlocked(); return }
         operationCancellationRequested = false
         viewModelScope.launch {
             val operationStartedAt = System.currentTimeMillis()

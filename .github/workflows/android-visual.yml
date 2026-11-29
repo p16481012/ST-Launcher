@@ -82,6 +82,9 @@ jobs:
           mkdir -p visual-results
           adb shell am instrument -w -r -e package app.tavernbridge.launcher.ui app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/instrumentation.txt
           grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/instrumentation.txt
+          for required in installedConsentNamesTheSharedPlaintextAndCanBeRefusedWithoutSharing emptyInstallAndTemporaryCheckCannotDispatchAnInstalledReplacement replacementConfirmationDistinguishesUncountedUnknownAndVerifiedLoss; do
+            grep -Fq "test=$required" visual-results/instrumentation.txt
+          done
           for required in selectingAnArchiveNeverStopsServerOrReplacesPhoneFiles mergeShowsPersonaAndConflictScopeBeforeOfferingReplacementInventory hubNeverRunsDeepChecksAndOrphanTrashNeedsSelectionAndConfirmation hubHasSeparateAssetKindsAndOnlyOpensTheChosenList cardSortAppliesWithoutReadingTheListAgain backgroundsShareARowAndOpenTheUncroppedDetail; do
             grep -Fq "test=$required" visual-results/instrumentation.txt
           done
@@ -130,6 +133,15 @@ jobs:
           if ! python -c 'from PIL import Image' 2>/dev/null; then python -m pip install Pillow; fi
           python scripts/check_visual_matrix.py visual-results
           python scripts/grayscale_action_previews.py visual-results
+      - name: Recheck scrollable diagnostic rows on a short three-button phone
+        if: matrix.form == 'phone'
+        run: |
+          adb shell wm size 720x1520
+          adb shell wm density 320
+          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton
+          adb shell cmd overlay list | grep -F '[x] com.android.internal.systemui.navbar.threebutton'
+          adb shell am instrument -w -r -e class 'app.tavernbridge.launcher.ui.DiagnosticsFeedbackUiTest#everyCountedCheckHasARowAndVersionMetadataIsSeparate' app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/short-three-button.txt
+          grep -Eq '^OK \(1 tests?\)' visual-results/short-three-button.txt
       - uses: actions/upload-artifact@v6
         if: always()
         with:

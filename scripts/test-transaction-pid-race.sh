@@ -31,15 +31,19 @@ transaction_writer_environment() {
     esac
 }
 check() {
-    local transition="$1" subsequent="$2" expected="$3" rc=0
+    local transition="$1" subsequent="$2" expected="$3" reason="${4:-}" rc=0
+    TRANSACTION_QUIET_REASON=""
     born S 100; : > "$box/next"
     transaction_process_quiet "$proc" "$own" 90 || rc=$?
     [[ "$rc" == "$expected" ]] || { echo "$transition/$subsequent: expected $expected, got $rc" >&2; exit 1; }
+    [[ "$TRANSACTION_QUIET_REASON" == "$reason" ]] || { echo "$transition/$subsequent: unexpected reason $TRANSACTION_QUIET_REASON" >&2; exit 1; }
 }
 check exit blocked 0
 check zombie blocked 0
-check stable blocked 1
+check stable blocked 1 process_unverified
+check stable clear 0
+check stable writer 1 writer_active
 check replace clear 0
-check replace writer 1
-check replace blocked 1
+check replace writer 1 writer_active
+check replace blocked 1 process_unverified
 echo 'PASS: disappearing, zombie, reused and unreadable writer identities'

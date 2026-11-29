@@ -85,6 +85,8 @@ zip_regression_expect_exit() {
     fi
 }
 
+source "$ROOT_DIR/scripts/encrypted-empty-restore-cases.sh"
+
 zip_regression_bad_numeric() {
     zip_regression_setup numeric
     local payload="$ZIP_CASE_ROOT/payload" bad_numeric
