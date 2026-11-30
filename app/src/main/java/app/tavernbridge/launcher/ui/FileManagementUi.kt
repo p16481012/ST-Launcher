@@ -77,8 +77,9 @@ internal fun ExistingInstallationImportCard(
 
 /** Used by both first setup and the installed tool; entering a path only requests an inspection. */
 @Composable
-internal fun ExistingInstallationPathDialog(enabled: Boolean, onDismiss: () -> Unit, onInspect: (String) -> Unit) {
-    var path by rememberSaveable { mutableStateOf("~/SillyTavern") }
+internal fun ExistingInstallationPathDialog(enabled: Boolean, onDismiss: () -> Unit, onInspect: (String) -> Unit,
+    initialPath: String = "~/SillyTavern", previousError: String = "") {
+    var path by rememberSaveable(initialPath) { mutableStateOf(initialPath) }
     V2AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("기존 설치 폴더 경로") },
@@ -87,6 +88,7 @@ internal fun ExistingInstallationPathDialog(enabled: Boolean, onDismiss: () -> U
                 Text("package.json과 server.js가 들어 있는 SillyTavern 폴더를 입력하세요. 이 단계에서는 원본을 변경하지 않습니다.")
                 OutlinedTextField(value = path, onValueChange = { path = it }, singleLine = true,
                     label = { Text("Termux에서 접근 가능한 경로") }, modifier = Modifier.fillMaxWidth())
+                if (path == initialPath && previousError.isNotBlank()) Text(previousError, color = MaterialTheme.colorScheme.error)
                 if (!enabled) Text("진행 중인 작업과 서버를 종료한 뒤 검사해 주세요.", style = MaterialTheme.typography.bodySmall)
                 else if (path.isBlank()) Text("검사할 폴더 경로를 입력해 주세요.", style = MaterialTheme.typography.bodySmall)
             }

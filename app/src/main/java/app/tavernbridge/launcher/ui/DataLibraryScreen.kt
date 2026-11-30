@@ -37,9 +37,10 @@ import kotlinx.coroutines.yield
 /** Only the profile list is read on hub entry. Each deeper scan has its own deliberate entry point. */
 @Composable
 internal fun DataLibraryScreen(state: LauncherUiState, library: DataLibraryAccess,
-    submit: (LibraryWrite) -> Unit, onBack: () -> Unit) {
+    submit: (LibraryWrite) -> Unit, onBack: () -> Unit, fileTrash: (@Composable (() -> Unit) -> Unit)? = null) {
     // Save a wire value instead of an enum so retired destinations safely return to the hub.
     var pageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openFileTrash by rememberSaveable { mutableStateOf(false) }
     var cardOrder by rememberSaveable { mutableStateOf(CardOrder.TOTAL) }
     var user by rememberSaveable { mutableStateOf("") }
     var users by remember { mutableStateOf(emptyList<String>()) }
@@ -69,6 +70,10 @@ internal fun DataLibraryScreen(state: LauncherUiState, library: DataLibraryAcces
         library.pendingUndo.compareAndSet(receipt,null)
     }
     val destination = LibraryKind.entries.find { it.wire == pageId }
+    if (openFileTrash && fileTrash != null) {
+        fileTrash { openFileTrash = false }
+        return
+    }
     V2BackHandler(destination == null && !showUsers && restoreQuick == null, onBack)
     if (destination == null) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -106,7 +111,8 @@ internal fun DataLibraryScreen(state: LauncherUiState, library: DataLibraryAcces
         }
     } else if (user.isNotEmpty()) key(user, destination) {
         LibraryDetail(state,library,user,destination,cardOrder,{ cardOrder = it },submit,
-            { label -> totals[destination] = label }, { pageId = null })
+            { label -> totals[destination] = label }, { pageId = null },
+            if (fileTrash != null) ({ openFileTrash = true }) else null)
     } else {
         Column(Modifier.padding(18.dp)) {
             LibraryTop("자료 관리", { pageId = null })
@@ -161,7 +167,7 @@ private enum class CardOrder(val label: String) {
 
 @Composable private fun LibraryDetail(state: LauncherUiState, library: DataLibraryAccess, user: String,
     kind: LibraryKind, cardOrder: CardOrder, setCardOrder: (CardOrder) -> Unit,
-    submit: (LibraryWrite) -> Unit, summary: (String) -> Unit, back: () -> Unit) {
+    submit: (LibraryWrite) -> Unit, summary: (String) -> Unit, back: () -> Unit, openFileTrash: (() -> Unit)?) {
     var generation by remember { mutableIntStateOf(0) }
     var raw by remember { mutableStateOf(emptyList<LibraryItem>()) }
     var showSort by remember { mutableStateOf(false) }
@@ -265,6 +271,10 @@ private enum class CardOrder(val label: String) {
                 V2NavigationRow(friendlyDate(group.date), { restore = group },
                     description = "되돌릴 항목 ${group.count}개")
             }
+            if (kind == LibraryKind.HISTORY && openFileTrash != null) item {
+                V2NavigationRow("파일 휴지통 열기", openFileTrash,
+                    description = "전체 복원 전 기록이 여기에 없다면 파일 휴지통에서 원래 경로를 확인해 주세요.")
+            }
             if (kind == LibraryKind.BACKGROUNDS) {
                 // Keep only viewport tiles composed, including the last unpaired tile.
                 items(filtered.size / 2 + filtered.size % 2, key = { "pair:" + filtered[it * 2].path }) { pair ->
@@ -305,7 +315,7 @@ private enum class CardOrder(val label: String) {
         } else if (!selecting && kind.maxMiB > 0 && !blocked) {
             V2SheetPrimaryButton("가져오기") {
                 filePicker.launch(when(kind) {
-                    LibraryKind.CARDS -> arrayOf("image/png","application/octet-stream")
+                    LibraryKind.CARDS -> arrayOf("*/*") // Some file providers cannot label a real PNG. Validate its bytes.
                     LibraryKind.BACKGROUNDS -> arrayOf("image/*","application/octet-stream")
                     else -> arrayOf("application/json","text/*","application/octet-stream")
                 })

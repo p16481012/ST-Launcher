@@ -57,6 +57,19 @@ internal fun LauncherUiState.previousScreen(): LauncherUiState {
         navigation = navigation.copy(entryId = target.id, previous = navigation.previous.dropLast(1), splitToolsRoot = target.splitToolsRoot))
 }
 
+/**
+ * Leaves the safety screen when its work is accepted. The safety screen is its own visit, so its id
+ * must not be reused for the backup screen: both can be composed while the transition runs.
+ */
+internal fun LauncherUiState.leaveSafetyScreenForBackups(): LauncherUiState {
+    val closed = copy(safetyInventory = safetyInventory.copy(open = false))
+    if (!safetyInventory.open || section != MainSection.BACKUPS) return closed
+    val origin = navigation.previous.lastOrNull()
+    if (origin?.section == MainSection.BACKUPS && !origin.safetyOpen) return previousScreen()
+    // Opened from elsewhere (for example Settings): show backups, and keep Back returning to that origin.
+    return closed.copy(navigation = navigation.copy(entryId = navigation.nextId, nextId = navigation.nextId + 1))
+}
+
 internal fun LauncherNavigation.masterEntry(section: MainSection): Long {
     val first = previous.takeLastWhile { it.section == section }.firstOrNull()
     return first?.splitToolsRoot ?: first?.id ?: splitToolsRoot ?: entryId

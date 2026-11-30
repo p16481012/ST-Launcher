@@ -8,6 +8,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WarmReturnProbeTest {
+    @Test fun manualConversationChecksFreshResponseAndIgnoresStaleTaps() = runBlocking {
+        val calls = mutableListOf<String>()
+        for ((alive, current) in listOf(false to true, true to false, true to true)) {
+            openConversationWhenReachable({ alive }, { current }, { calls += "offline" }, { calls += "browser" })
+        }
+        assertEquals(listOf("offline", "browser"), calls)
+    }
     private val env = EnvironmentStatus(termuxInstalled = true, commandPermissionGranted = true,
         managerConnected = true, sillyTavernInstalled = true, processRunning = true, serverReachable = true)
     private val healthy = LauncherUiState(environment = env, isWorking = false, environmentChecked = true,

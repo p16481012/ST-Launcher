@@ -199,28 +199,19 @@ internal class BackupTransferController(context: Context) {
     ): Source {
         currentCoroutineContext().ensureActive()
         require(uri.scheme == "content") { "파일 선택 화면에서 백업 ZIP을 선택해 주세요." }
-        val metadata = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, signal)?.use {
+        val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, signal)?.use {
             check(it.moveToFirst()) { "선택한 백업을 찾을 수 없습니다." }
-            it.getString(0) to if (it.isNull(1)) -1L else it.getLong(1)
+            it.getString(0)
         } ?: error("선택한 백업의 정보를 읽을 수 없습니다.")
-        BackupTransferPolicy.validateSource(backup.fileName, backup.sizeBytes, metadata.first, metadata.second)
-        val signature = resolver.openAssetFileDescriptor(uri, "r", signal)?.use { descriptor ->
+        BackupTransferPolicy.validateSource(backup.fileName, backup.sizeBytes, displayName, -1)
+        val coroutine = currentCoroutineContext()
+        resolver.openAssetFileDescriptor(uri, "r", signal)?.use { descriptor ->
             descriptor.createInputStream().use { input ->
                 reading.set(input)
-                // readNBytes is unavailable on older supported Android releases.
-                val bytes = ByteArray(4)
-                var size = 0
-                while (size < bytes.size) {
-                    currentCoroutineContext().ensureActive()
-                    val next = input.read()
-                    if (next < 0) break
-                    bytes[size++] = next.toByte()
-                }
-                reading.set(null)
-                bytes.copyOf(size)
+                try { BackupTransferPolicy.checkOpenedZip(backup.sizeBytes, descriptor.length, input, coroutine::ensureActive) }
+                finally { reading.compareAndSet(input, null) }
             }
         } ?: error("선택한 백업을 읽을 수 없습니다. 파일을 다시 선택해 주세요.")
-        require(BackupTransferPolicy.validZipSignature(signature)) { "ZIP 백업이 아닙니다. 선택한 파일을 확인해 주세요." }
         currentCoroutineContext().ensureActive()
         return Source(uri, backup.fileName, backup.sizeBytes)
     }

@@ -57,6 +57,7 @@ internal fun V2InstallationDetail(
                 ToolDivider(50)
                 ToolRow("Termux 폴더 경로 입력", icon = Icons.Outlined.Terminal,
                     onClick = { request("Termux 폴더 경로 입력") { enterPath = true } })
+                if (state.installationPathError.isNotBlank()) InstallationNote(state.installationPathError)
                 if (env.processRunning) InstallationNote("폴더를 선택하면 서버 종료를 확인한 뒤 가져오기를 이어가요.")
             }
         }
@@ -82,7 +83,8 @@ internal fun V2InstallationDetail(
                 icon = Icons.Outlined.DeleteOutline, danger = true, onClick = onOpenReset)
         }
     }
-    if (enterPath) ExistingInstallationPathDialog(blocked == null && !env.processRunning, onDismiss = { enterPath = false }, onInspect = onInspectPath)
+    if (enterPath) ExistingInstallationPathDialog(blocked == null && !env.processRunning, onDismiss = { enterPath = false }, onInspect = onInspectPath,
+        initialPath = state.installationPathDraft, previousError = state.installationPathError)
 }
 
 @Composable private fun InstallationValue(label: String, value: String) {

@@ -6,12 +6,11 @@ internal fun LauncherUiState.closeOperationDialogsForResult(): LauncherUiState {
         !safetyInventory.open && backupCleanupPreview == null) return this
     // Dialog windows sit above the Scaffold Snackbar. Keeping a selection dialog
     // alive would hide the terminal error when the working overlay disappears.
-    return copy(
+    return leaveSafetyScreenForBackups().copy(
         selectiveRestore = null,
         previousVersions = null,
         extensionManagerOpen = false,
         extensionLoading = false,
-        safetyInventory = safetyInventory.copy(open = false),
         backupCleanupPreview = null,
     )
 }

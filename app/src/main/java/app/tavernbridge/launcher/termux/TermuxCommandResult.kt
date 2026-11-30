@@ -40,6 +40,12 @@ data class TermuxCommandResult(
         val detail = LauncherErrorCode.withoutProtocolLines(stderr)
             .ifBlank { errorMessage.trim() }
             .ifBlank { "명령 실행에 실패했습니다. 종료 코드: $exitCode, Termux 오류 코드: $errorCode" }
-        return if (isSuccess) detail else "[$stableErrorCode]\n$detail"
+        if (isSuccess) return detail
+        val hints = if (stableErrorCode in setOf("PACKAGE_INDEX_FAILED", "TERMUX_TOOL_INSTALL_FAILED", "GIT_DOWNLOAD_FAILED", "NETWORK_FETCH_FAILED") &&
+            (stableErrorCode == "PACKAGE_INDEX_FAILED" || packageNetworkSymptom.containsMatchIn(detail)))
+            "인터넷 연결을 확인한 뒤 다시 시도해 주세요. 연결돼 있다면 Termux 패키지 저장소의 응답도 확인해 주세요.\n" else ""
+        return "[$stableErrorCode]\n$hints$detail"
     }
 }
+
+private val packageNetworkSymptom = Regex("unable to locate package|unable to fetch|failed to fetch|could not resolve|temporary failure resolving|network is unreachable|could not connect|connection timed out", RegexOption.IGNORE_CASE)

@@ -201,7 +201,8 @@ internal fun V2BackupScreen(
                                 }
                             }
                             !connected -> BackupBlank("홈에서 Termux 연결을 확인한 뒤 백업을 다시 열어 주세요.")
-                            state.backupStorageReady == false -> BackupStorageSetupCard(storageSetupCommand, onTermux, onRefresh, onCopied)
+                            state.backupStorageReady == false -> BackupStorageSetupCard(storageSetupCommand, onTermux, onRefresh, onCopied,
+                                checking = state.backupListLoading, canCheck = !busy)
                             firstLoad && showSkeleton -> BackupSkeleton(reduced)
                             !firstLoad -> BackupBlank("채팅과 캐릭터를 Download 폴더에 저장해요.")
                             else -> Unit

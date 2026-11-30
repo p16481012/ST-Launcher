@@ -14,6 +14,35 @@ class SetupActionClassificationTest {
     private val browsers = listOf(BrowserOption("test.one", "첫 앱"), BrowserOption("test.two", "둘째 앱"))
     private val opened = mutableListOf<Pair<String, Boolean>>()
 
+    @Test fun missingTermuxAndDeniedPermissionOfferActionInsteadOfSilentRetry() {
+        val state = androidx.compose.runtime.mutableStateOf(LauncherUiState(isWorking = false, setupTermuxNotFound = true))
+        val actions = mutableListOf<String>()
+        ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, prefs) {
+            SetupScreen(state.value, "", {}, {}, { actions += "request" }, { actions += "settings" }, {}, {}, {},
+                {}, {}, {}, {}, {}, {}, {}, {}, {})
+        } }
+        ui.onNodeWithText("이 휴대폰에서 Termux를 찾지 못했어요.", substring = true).assertExists()
+        ui.runOnIdle { state.value = state.value.copy(environment = EnvironmentStatus(termuxInstalled = true),
+            commandPermissionDenied = true, commandPermissionNeedsSettings = true) }
+        ui.onNodeWithText("Android가 권한 창을 다시 띄우지 않아요.", substring = true).assertExists()
+        ui.onNodeWithText("권한 허용").assertDoesNotExist()
+        ui.onNodeWithText("앱 권한 설정 열기").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("settings"), actions) }
+    }
+
+    @Test fun previouslyRejectedInstallationPathIsEditable() {
+        var submitted = ""
+        ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, prefs) {
+            ExistingInstallationPathDialog(true, {}, { submitted = it }, "~/missing", "경로를 확인해 주세요.")
+        } }
+        ui.onNodeWithText("~/missing").assertExists()
+        ui.onNodeWithText("경로를 확인해 주세요.").assertExists()
+        ui.onNode(hasSetTextAction()).performTextReplacement("~/valid")
+        ui.onNodeWithText("경로를 확인해 주세요.").assertDoesNotExist()
+        ui.onNodeWithText("검사").performClick()
+        ui.runOnIdle { assertEquals("~/valid", submitted) }
+    }
+
     private fun picker(options: List<BrowserOption>) {
         ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, prefs) {
             BrowserPickerSheet(options, onClose = {}) { pkg, always -> opened += pkg to always }

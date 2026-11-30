@@ -25,3 +25,10 @@ internal fun LauncherUiState.allowsWarmProbe(base: EnvironmentStatus): Boolean =
 internal suspend fun probeWarmServer(ping: suspend () -> Boolean, stillCurrent: () -> Boolean, inspect: () -> Unit) {
     if (!ping() && stillCurrent()) inspect()
 }
+
+/** Only a user-requested open reaches this path; never launch a browser from a resume probe. */
+internal suspend fun openConversationWhenReachable(ping: suspend () -> Boolean, stillCurrent: () -> Boolean,
+    unavailable: () -> Unit, open: () -> Unit) {
+    val reachable = ping()
+    if (stillCurrent()) { if (reachable) open() else unavailable() }
+}

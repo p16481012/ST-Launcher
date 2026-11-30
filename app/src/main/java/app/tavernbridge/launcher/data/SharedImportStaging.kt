@@ -28,6 +28,16 @@ internal class SharedImportStaging(private val context: Context) {
     data class ReadProbe(val transfer: Transfer, val token: String)
     data class CopyProgress(val bytes: Long, val total: Long, val name: String, val finished: Boolean = false)
     private val pending = context.getSharedPreferences("pending_import_transfers", Context.MODE_PRIVATE)
+    private companion object { val processNonce = UUID.randomUUID().toString() }
+
+    suspend fun markPlainReader(file: Transfer, finished: Boolean) = withContext(Dispatchers.IO) {
+        val key = file.uri.toString()
+        val receipt = TransferCleanupReceipt.parse(pending.getString(key, null))
+        check(receipt != null && receipt.name == file.name) { "임시 ZIP의 소유 기록을 확인할 수 없어 전달하지 않았어요." }
+        check(pending.edit().putString(key, receipt.forReader(processNonce, finished).encode()).commit()) {
+            "평문 ZIP 정리 기록을 저장하지 못했어요."
+        }
+    }
 
     /** Publish a tiny app-owned file so the other app must prove actual read access. */
     suspend fun <T> withReadProbe(action: suspend (ReadProbe) -> T): T = withContext(Dispatchers.IO) {
@@ -62,11 +72,11 @@ internal class SharedImportStaging(private val context: Context) {
     /** Library imports apply a smaller per-format cap even if a document provider omits SIZE.
      * Hash exactly the original bytes being copied, not a subsequent read of shared Download. */
     suspend fun copyLimited(source: Uri, backup: Boolean, maxBytes: Long, digest: java.security.MessageDigest?,
-        onProgress: (CopyProgress) -> Unit = {}): Transfer {
+        onProgress: (CopyProgress) -> Unit = {}, measuredSourceBytes: Long? = null): Transfer {
         var published: Transfer? = null
         try {
             return withContext(Dispatchers.IO) {
-                copyToDownloads(source, backup, maxBytes, digest, onProgress).also { published = it }
+                copyToDownloads(source, backup, maxBytes, digest, onProgress, measuredSourceBytes).also { published = it }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             // Cancellation while returning to Main can otherwise lose the completed Download URI.
@@ -76,7 +86,7 @@ internal class SharedImportStaging(private val context: Context) {
     }
 
     private suspend fun kotlinx.coroutines.CoroutineScope.copyToDownloads(source: Uri, backup: Boolean, maxBytes: Long,
-        digest: java.security.MessageDigest?, onProgress: (CopyProgress) -> Unit): Transfer {
+        digest: java.security.MessageDigest?, onProgress: (CopyProgress) -> Unit, measuredSourceBytes: Long?): Transfer {
         require(maxBytes in 1L..BackupTransferLimits.MAX_BYTES)
         val operation = currentCoroutineContext().operationCancellationControl()
         operation?.checkpoint()
@@ -96,8 +106,8 @@ internal class SharedImportStaging(private val context: Context) {
         require(source.scheme == "content") { "파일 선택 화면에서 가져올 파일을 선택해 주세요." }
         val resolver = context.contentResolver
         onProgress(CopyProgress(0, -1, "선택한 파일 확인 중"))
-        val sourceName = displayName(source, providerCancellation)
-        val declaredSize = resolver.query(source, arrayOf(OpenableColumns.SIZE), null, null, null, providerCancellation)?.use {
+        val sourceName = if (measuredSourceBytes != null) "선택한 PNG 카드" else displayName(source, providerCancellation)
+        val declaredSize = measuredSourceBytes ?: resolver.query(source, arrayOf(OpenableColumns.SIZE), null, null, null, providerCancellation)?.use {
             if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
         } ?: -1L
         onProgress(CopyProgress(0, declaredSize, sourceName))
@@ -237,12 +247,11 @@ internal class SharedImportStaging(private val context: Context) {
 
     /** Never clean a live transfer. Called only after doctor confirms the manager is idle. */
     suspend fun cleanAbandoned() = withContext(Dispatchers.IO) {
-        val cutoff = System.currentTimeMillis() - 24 * 60 * 60_000L
+        val now = System.currentTimeMillis()
         pending.all.forEach { (rawUri, rawRecord) ->
-            val record = rawRecord as? String ?: return@forEach
-            val time = record.substringBefore('|').toLongOrNull() ?: return@forEach
-            val name = record.substringAfter('|')
-            if (time > cutoff || !name.matches(Regex("SillyTavern-(Import|File|Probe)-[0-9a-f-]{36}\\.(zip|tmp|txt)"))) return@forEach
+            val receipt = TransferCleanupReceipt.parse(rawRecord as? String) ?: return@forEach
+            if (!receipt.abandoned(now, processNonce)) return@forEach
+            val name = receipt.name
             val uri = Uri.parse(rawUri)
             if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return@forEach
             runCatching {

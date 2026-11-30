@@ -49,7 +49,18 @@ try{
     const gid=readValue(record,'group_id');assert.equal(readValue(record,'moved'),'2');assert.equal(readValue(record,'skipped'),'1');
     assert.equal(readValue(record,'chats_moved'),'2');
     assert(!fs.existsSync(path.join(profile,'characters/A.png')));assert(!fs.existsSync(path.join(profile,'chats/A')));assert(!fs.existsSync(path.join(profile,'chats/Lost')));
-    assert(answer(0,'library-history').includes(gid));file('characters/A.png','new different card');
+    assert(answer(0,'library-history').includes(gid));
+    // A full restore creates a new profile inode at the same path. Never bind a grouped
+    // undo to it just because the user name matches. File-trash receipts must survive.
+    const original=path.join(base,'previous-profile');
+    fs.renameSync(profile,original);file('characters/A.png','restored different card');
+    const beforeReceipts=fs.readdirSync(path.join(owner,'file-trash')).sort();
+    assert(!answer(0,'library-history').includes(gid));
+    const blocked=run('library-undo',gid);assert.equal(blocked.status,145);assert.match(blocked.stderr,/파일 휴지통/);
+    assert.deepEqual(fs.readdirSync(path.join(owner,'file-trash')).sort(),beforeReceipts);
+    assert.equal(fs.readFileSync(path.join(profile,'characters/A.png'),'utf8'),'restored different card');
+    fs.renameSync(profile,path.join(base,'replacement-profile'));fs.renameSync(original,profile);
+    file('characters/A.png','new different card');
     const first=answer(0,'library-undo',gid);assert.equal(readValue(first,'restored'),'1');assert.equal(readValue(first,'skipped'),'2');
     assert(!fs.existsSync(path.join(profile,'chats/A')));assert.equal(fs.readFileSync(path.join(profile,'characters/A.png'),'utf8'),'new different card');
     fs.unlinkSync(path.join(profile,'characters/A.png'));assert.equal(readValue(answer(0,'library-undo',gid),'restored'),'2');

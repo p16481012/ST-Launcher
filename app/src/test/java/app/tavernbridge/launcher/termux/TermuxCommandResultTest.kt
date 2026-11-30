@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TermuxCommandResultTest {
+    @Test fun offlinePackageInstallKeepsCauseAndSuggestsCheckingNetworkWithoutAssumingOffline() {
+        val miss = TermuxCommandResult("", "", "E: Unable to locate package git", 15, -1, "")
+        assertTrue(miss.readableError().startsWith("[TERMUX_TOOL_INSTALL_FAILED]\n인터넷 연결"))
+        assertTrue(miss.readableError().contains("Unable to locate package git"))
+        assertFalse(miss.copy(stderr = "No space left on device").readableError().contains("인터넷 연결"))
+    }
     @Test fun committedMergeCleanupAndBlockedMutationHaveDifferentOutcomes() {
         val pending = mapOf("cleanup_pending" to "1", "pc_cleanup_reason" to "process_unverified")
         assertTrue(committedPcMergeMessage(2, pending).contains("합치기는 완료됐고"))

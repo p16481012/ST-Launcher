@@ -62,6 +62,11 @@ const read=(p,max)=>withFile(p,max,(fd,s)=>readAt(fd,Number(s.size),0));
 function json(p,max){return JSON.parse(utf(read(p,max)));}
 const crcTable=Uint32Array.from({length:256},(_,i)=>{let x=i;for(let j=0;j<8;j++)x=(x&1)?0xedb88320^(x>>>1):x>>>1;return x>>>0;});
 function crcText(key,data){let c=0xffffffff;for(const b of Buffer.from('tEXt'+key+'\0','latin1'))c=crcTable[(c^b)&255]^(c>>>8);for(const b of data)c=crcTable[(c^b)&255]^(c>>>8);return (~c)>>>0;}
+function cardBytes(bytes){
+    const text=bytes.toString('latin1').replace(/[ \t\r\n]+/g,'').replace(/-/g,'+').replace(/_/g,'/');
+    const plain=Buffer.from(text,'base64'),canonical=plain.toString('base64');
+    return plain.length && (canonical===text || canonical.replace(/=+$/,'')===text) ? plain : null;
+}
 function cardInfo(p){
     // Skip pixel payloads: listing must not decode or hash an image.
     try{return withFile(p,Number.MAX_SAFE_INTEGER,(fd,s)=>{
@@ -74,8 +79,8 @@ function cardInfo(p){
                 const hdr=readAt(fd,Math.min(80,n),pos+8),nul=hdr.indexOf(0),keyword=nul>0?hdr.toString('latin1',0,nul):'',key=keyword.toLowerCase();
                 if(key==='chara'||key==='ccv3'){
                     if(n>8*MB||tags.has(key))return null;
-                    const bytes=readAt(fd,n-nul-1,pos+9+nul),encoded=bytes.toString('latin1'),plain=Buffer.from(encoded,'base64');
-                    if(plain.toString('base64')!==encoded||crcText(keyword,bytes)!==readAt(fd,4,pos+n+8).readUInt32BE(0))return null;
+                    const bytes=readAt(fd,n-nul-1,pos+9+nul),plain=cardBytes(bytes);
+                    if(!plain||crcText(keyword,bytes)!==readAt(fd,4,pos+n+8).readUInt32BE(0))return null;
                     tags.set(key,JSON.parse(utf(plain)));
                 }
             }
@@ -111,7 +116,7 @@ function openCardCache(){
         cacheIdentity=[rootName,ino(fs.statSync(root,{bigint:true})),user,ino(fs.statSync(profile,{bigint:true}))].join('\0');
         cacheName='library-card-'+h(cacheIdentity)+'.json';cacheFolder=pin(path.join(owner,'cache'),true);
         const from=json(path.join(cacheFolder,cacheName),3*MB);
-        if(from.v===2&&from.scope===h(cacheIdentity)&&Array.isArray(from.items)&&from.items.length<=4000){
+        if(from.v===3&&from.scope===h(cacheIdentity)&&Array.isArray(from.items)&&from.items.length<=4000){
             for(const rec of from.items)if(Array.isArray(rec)&&rec.length===2&&assetName(rec[0])&&obj(rec[1]))cardCache.set(rec[0],rec[1]);
         }
     }catch{/* private derived cache is entirely optional */}
@@ -135,7 +140,7 @@ function flushCardCache(){
         }
         // Rename an exclusive temporary snapshot. Concurrent readers may miss
         // a cache entry but can never publish partial JSON or change live data.
-        fs.writeFileSync(temp,JSON.stringify({v:2,scope:h(cacheIdentity),items:kept.reverse()}),{flag:'wx',mode:0o600});
+        fs.writeFileSync(temp,JSON.stringify({v:3,scope:h(cacheIdentity),items:kept.reverse()}),{flag:'wx',mode:0o600});
         fs.renameSync(temp,path.join(cacheFolder,cacheName));
     }catch{/* full/read-only storage: library remains usable */}
     finally{try{fs.unlinkSync(temp);}catch{}}
@@ -234,7 +239,7 @@ const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/,receipt=/^\d{1,16}-[a
 function groupPlan(id,folder){
     if(!uuid.test(id))fail(64,'휴지통 작업을 다시 선택해 주세요.');
     const p=json(path.join(folder,id+'.json'),2*MB);
-    if(p.format!==1||p.root!==rootName||p.rootInode!==ino(fs.statSync(root,{bigint:true}))||p.user!==user||p.userInode!==ino(fs.statSync(profile,{bigint:true}))||!Array.isArray(p.rows)||p.rows.length>1000)fail(145,'다른 설치에서 만든 복구 기록이에요.');
+    if(p.format!==1||p.root!==rootName||p.rootInode!==ino(fs.statSync(root,{bigint:true}))||p.user!==user||p.userInode!==ino(fs.statSync(profile,{bigint:true}))||!Array.isArray(p.rows)||p.rows.length>1000)fail(145,'현재 설치·사용자와 일치하는 복구 기록이 아니에요. 전체 복원 전 자료는 자료 관리 → 휴지통에서 되돌리기 → 파일 휴지통에서 원래 경로를 확인해 주세요.');
     for(const m of p.rows)if(!receipt.test(m.id)||!category(m.r)||!/^\d+:\d+$/.test(m.identity))fail(145,'휴지통 기록이 바뀌었어요.');
     return p;
 }
@@ -360,8 +365,7 @@ function writeNamedCard(sourcePath,destFd,newStem){
     const write=bytes=>fs.writeFileSync(destFd,bytes);
     const crc=(prev,b)=>{for(let j=0;j<b.length;j++)prev=crcTable[(prev^b[j])&255]^(prev>>>8);return prev;};
     function namedText(bytes,tag){
-        const encoded=bytes.toString('latin1'),decoded=Buffer.from(encoded,'base64');
-        if(!encoded.length||encoded!==decoded.toString('base64'))invalid();
+        const decoded=cardBytes(bytes);if(!decoded)invalid();
         const bom=decoded.subarray(0,3).equals(Buffer.from([239,187,191]));
         let text,doc;try{text=utf(decoded);doc=JSON.parse(text);}catch{invalid();}
         if(!obj(doc)||('spec' in doc&&!['chara_card_v1','chara_card_v2','chara_card_v3'].includes(doc.spec)))invalid();

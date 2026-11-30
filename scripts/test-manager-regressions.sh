@@ -31,6 +31,11 @@ regression_fixture() {
 }
 
 regression_fixture metadata
+logtest="$TEST_ROOT/regression/metadata/test-server.log"
+printf '%s\n' 'Content file errors/url-not-found.html copied to data/_errors' > "$logtest"
+[[ -z "$(recent_error_in_logs "$logtest")" ]] || fail "successful error-template copy was flagged as a failure"
+printf '%s\n' 'Error: failed to copy errors/url-not-found.html' >> "$logtest"
+[[ "$(recent_error_in_logs "$logtest")" == *'Error: failed to copy errors/url-not-found.html' ]] || fail "real error-page failure was hidden"
 poison='BASH_VERSINFO[$(printf METADATA_PAYLOAD_EXECUTED >&2)0]'
 set +e
 decimal_result="$(unsigned_decimal "$poison" 2>&1)"

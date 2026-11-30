@@ -202,6 +202,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val environmentRefreshGate = EnvironmentRefreshGate()
     private val warmReturn = WarmReturnWindow()
     private var warmProbeJob: Job? = null
+    private var browserProbeJob: Job? = null
     private val progressLogHistory = ProgressLogHistory()
     private var fileBrowserJob: Job? = null
     private var filePreviewJob: Job? = null
@@ -234,6 +235,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
 
     fun onAppBackgrounded() {
         appInForeground = false
+        browserProbeJob?.cancel()
         warmReturn.stopped(android.os.SystemClock.elapsedRealtime())
         warmProbeJob?.cancel()
     }
@@ -422,7 +424,11 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     fun selectBottomTab(tab: MainSection) {
         if (state.value.toolPage == ToolPage.FILES) leaveFileTools()
         if (state.value.toolPage == ToolPage.EXTENSIONS) closeExtensions()
-        mutableState.update { it.reselectRoot(tab) }
+        mutableState.update {
+            val next = it.reselectRoot(tab)
+            if (tab == MainSection.BACKUPS && !it.environment.termuxInstalled && !it.hasInstallationHistory && it.setupDeferred)
+                next.copy(message = "백업을 사용하려면 먼저 Termux를 설치하고 런처에 연결해 주세요.") else next
+        }
     }
 
     fun beginBackupTransfer(archive: BackupArchive, action: BackupTransferAction) {
@@ -879,6 +885,12 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     fun verifyTermuxSetup() {
         if (state.value.isWorking || refreshJob?.isActive == true) return
         refresh()
+    }
+
+    fun checkTermuxInstalledFromSetup() {
+        val base = repository.baseStatus()
+        mutableState.update { it.copy(setupTermuxNotFound = !base.termuxInstalled) }
+        verifyTermuxSetup()
     }
 
     fun refreshAfterResume() {
@@ -1756,7 +1768,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     private suspend fun reviewStagedPcZip(file: app.tavernbridge.launcher.data.SharedImportStaging.Transfer,
         name: String, generation: Long, fromEncrypted: Boolean = false): TermuxCommandResult =
         withPcZipReader(file) {
-            val (preview, result) = repository.previewPcZip(file, null)
+            val (preview, result) = repository.previewPcZip(file, null, plaintext = fromEncrypted)
             if (generation == pcZipGeneration) {
                 pcZipFile = file
                 pcZipScreen.value = preview.copy(name = name, fromEncrypted = fromEncrypted)
@@ -1811,7 +1823,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         perform("import-preview", if (impact) "교체 범위 확인" else "넣을 곳 확인", "ZIP 미리보기를 갱신했어요.",
             onFinished = { if (generation == pcZipGeneration) pcZipScreen.value = pcZipScreen.value?.copy(checking = false) }) {
             withPcZipReader(file) { try {
-                val (preview, result) = repository.previewPcZip(file, mapping, impact, current.archive, includeAvatars)
+                val (preview, result) = repository.previewPcZip(file, mapping, impact, current.archive, includeAvatars, plaintext = current.fromEncrypted)
                 if (generation == pcZipGeneration && file == pcZipFile) {
                     pcZipScreen.value = current.refreshFrom(preview)
                         ?: error("[IMPORT_ARCHIVE_CHANGED] 확인하던 ZIP이 바뀌었어요. 원본 ZIP을 다시 선택해 주세요.")
@@ -1891,18 +1903,19 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     }
 
     fun inspectExistingInstallation(path: String) {
+        mutableState.update { it.copy(installationPathDraft = path, installationPathError = "") }
         if (path.isBlank()) {
             mutableState.update { it.copy(error = "가져올 SillyTavern 폴더 경로를 입력해 주세요.") }
             return
         }
-        inspectInstallation { repository.inspectExistingInstallation(path.trim()) }
+        inspectInstallation(fromTypedPath = true) { repository.inspectExistingInstallation(path.trim()) }
     }
 
     fun inspectSharedInstallation(uri: Uri) {
         inspectInstallation { repository.stageInstallationFolder(uri) }
     }
 
-    private fun inspectInstallation(block: suspend () -> ExistingInstallation) {
+    private fun inspectInstallation(fromTypedPath: Boolean = false, block: suspend () -> ExistingInstallation) {
         if (commandEntryBlocked() || state.value.environment.operationActive) return
         if (state.value.environment.processRunning) {
             mutableState.update { it.copy(error = "기존 설치를 가져오려면 먼저 서버를 종료해 주세요.") }
@@ -1919,13 +1932,16 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
             var reconnecting = false
             try {
                 val candidate = cancellableOperation("inspect-install", started) { block() }
-                mutableState.update { it.copy(pendingInstallation = candidate) }
+                mutableState.update { it.copy(pendingInstallation = candidate, installationPathError = "") }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 reconnecting = reconnectTimedOutOperation(errorCodeFrom(error.userMessage()), "inspect-install", started)
                 if (reconnecting) return@launch
-                mutableState.update { it.copy(error = error.userMessage()) }
+                val detail = if (fromTypedPath && errorCodeFrom(error.userMessage()) == "INSTALL_IMPORT_INVALID_PATH")
+                    "이 경로에서 설치 폴더를 열 수 없어요. 오타나 접근 권한을 확인하고, 바로가기 대신 실제 폴더 경로를 입력해 주세요."
+                    else error.userMessage()
+                mutableState.update { it.copy(error = detail, installationPathError = if (fromTypedPath) detail else "") }
             } finally {
                 progressJob.cancel()
                 if (!reconnecting) mutableState.update { it.copy(isWorking = false, workingLabel = "", workProgress = null) }
@@ -2740,8 +2756,21 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     }
 
     fun openBrowser(packageName: String? = null, rememberChoice: Boolean = false) {
-        if (!repository.openBrowser(state.value.environment.port, packageName, rememberChoice)) {
-            mutableState.update { it.copy(error = "선택한 브라우저를 열 수 없습니다. 다른 브라우저를 선택해 주세요.") }
+        val before = state.value
+        browserProbeJob?.cancel()
+        browserProbeJob = viewModelScope.launch {
+            app.tavernbridge.launcher.model.openConversationWhenReachable(
+                ping = { repository.pingServer(before.environment.port) },
+                stillCurrent = { appInForeground && state.value.environment.port == before.environment.port &&
+                    state.value.navigation.entryId == before.navigation.entryId && state.value.dispatchedAtMillis == before.dispatchedAtMillis },
+                unavailable = {
+                    mutableState.update { it.copy(environment = it.environment.copy(serverReachable = false),
+                        message = "서버가 응답하지 않아 브라우저를 열지 않았어요. 서버 상태를 확인한 뒤 다시 시도해 주세요.") }
+                    refreshSilently()
+                },
+                open = { if (!repository.openBrowser(before.environment.port, packageName, rememberChoice))
+                    showMessage("선택한 브라우저를 열 수 없어요. 다른 브라우저를 선택해 주세요.") },
+            )
         }
     }
 
@@ -3295,7 +3324,8 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         }
     }
 
-    fun onCommandPermissionResult(granted: Boolean) {
+    fun onCommandPermissionResult(granted: Boolean, needsSettings: Boolean = false) {
+        mutableState.update { it.copy(commandPermissionDenied = !granted, commandPermissionNeedsSettings = !granted && needsSettings) }
         if (!state.value.hasInstallationHistory) {
             refreshAfterResume()
             return

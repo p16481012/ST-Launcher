@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
@@ -44,6 +46,10 @@ class ShareImportActivity : ComponentActivity() {
         setContent {
             SillyTavernLauncherTheme(prefs.loadTheme(), prefs.loadDisplay()) {
                 val state = model.state
+                var pickingFor by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(-1) }
+                val original = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                    model.receivePicked(uris, pickingFor); pickingFor = -1
+                }
                 val close = {
                     if (state.step == ShareStep.SAVING) toast("지금 카드를 넣고 있어요. 잠시 기다려 주세요.")
                     else finish()
@@ -52,7 +58,10 @@ class ShareImportActivity : ComponentActivity() {
                 ShareImportScreen(state, close, model::select, model::skipCard, model::save, model::prepare,
                     { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
                       finish() },
-                    { if (!model.openTavern()) toast("브라우저를 열지 못했어요.") })
+                    { if (!model.openTavern()) toast("브라우저를 열지 못했어요.") },
+                    { pickingFor = model.currentRequest
+                      try { original.launch(arrayOf("*/*")) }
+                      catch (_: android.content.ActivityNotFoundException) { pickingFor = -1; toast("파일 선택 화면을 열 수 없어요.") } })
             }
         }
     }
@@ -69,7 +78,8 @@ class ShareImportActivity : ComponentActivity() {
 
 @Composable
 internal fun ShareImportScreen(state: CardScreenState, close: () -> Unit, select: (String) -> Unit,
-    skip: (Int,Boolean) -> Unit, save: () -> Unit, retry: () -> Unit, launcher: () -> Unit, browser: () -> Unit) {
+    skip: (Int,Boolean) -> Unit, save: () -> Unit, retry: () -> Unit, launcher: () -> Unit, browser: () -> Unit,
+    pickOriginal: () -> Unit = {}) {
     var chooseUser by remember(state.step) { mutableStateOf(false) }
     val font = MaterialTheme.typography
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
@@ -83,12 +93,10 @@ internal fun ShareImportScreen(state: CardScreenState, close: () -> Unit, select
                 ShareStep.READ -> Text(state.detail.ifBlank { "공유한 파일을 확인하고 있어요." })
                 ShareStep.INVALID -> {
                     Text(state.detail, style = font.headlineSmall)
-                    if (state.detail.contains("캐릭터 정보")) {
-                        SettingsCaption("그림 파일 안에 캐릭터 설정이 들어 있지 않아요.")
-                        SettingsGroup { SettingsRow("디스코드에서 받은 그림인가요?",
-                            caption = "미리보기에서 저장하면 캐릭터 정보가 빠질 수 있어요. 원본 파일을 다운로드해서 다시 공유해 주세요.") }
-                    }
+                    if (state.detail == CARD_WITHOUT_METADATA)
+                        SettingsCaption("미리보기 이미지만 저장하면 설정이 빠질 수 있어요. 받은 원본 PNG를 선택해 주세요.")
                     if (state.incoming.size > 1) state.incoming.forEach { SettingsGroup { SettingsRow(it.label, caption = it.error) } }
+                    SettingsGroup { SettingsRow("원본 PNG 다시 선택", caption = "파일 앱이 열려요. 선택한 원본을 다시 확인해요.", onClick = pickOriginal) }
                 }
                 ShareStep.DONE -> {
                     val saved = state.results.filter { it.filename != null }

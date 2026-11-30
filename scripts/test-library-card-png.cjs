@@ -21,6 +21,10 @@ try{
     // name tokens (or an inserted missing name), and their chunk lengths/CRC.
     const v1='{"name" : "Old", "extensions":{"name":"Old"}, "id":9223372036854775807}';
     assert.deepEqual(run(png(tag('chara',v1)),named),png(tag('chara',v1.replace('"Old"',quoted))));
+    const wrapped=Buffer.from(v1).toString('base64url').replace(/(.{4})/g,'$1\r\n');
+    const compatible=png(chunk('tEXt','ChArA\0'+wrapped));
+    fs.writeFileSync(source,compatible);assert.equal(cardInfo(source).name,'Old');
+    assert.deepEqual(run(compatible,named),png(tag('ChArA',v1.replace('"Old"',quoted))));
     const v2=' \n{ "sp\\u0065c":"chara_card_v2","na\\u006de": "Old", "data":{"name":"Old","note":"x}]\\\"{", "number":1.000e+04 } }\n';
     const v3='\uFEFF\n{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"Old","x":[{"name":"Old"}]} }';
     const privateChunk=chunk('stAg',Buffer.from('00000b1300000b1301','hex'));

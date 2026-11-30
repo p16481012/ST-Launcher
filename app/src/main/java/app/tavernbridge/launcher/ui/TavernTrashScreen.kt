@@ -25,7 +25,7 @@ import java.util.Date
 /** Reads Termux's receipts on every visit; the last-undo preference is not the trash catalog. */
 @Composable
 internal fun TavernTrashScreen(state: LauncherUiState, read: suspend (String) -> TavernTrashPage,
-    restore: (String) -> Unit, onBack: () -> Unit) {
+    restore: (String) -> Unit, onBack: () -> Unit, backDescription: String = "파일 목록으로 돌아가기") {
     var generation by remember { mutableIntStateOf(0) }
     var cursor by remember { mutableStateOf("") }
     var next by remember { mutableStateOf("") }
@@ -62,7 +62,7 @@ internal fun TavernTrashScreen(state: LauncherUiState, read: suspend (String) ->
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (selecting) "선택 취소" else "파일 목록으로 돌아가기") }
+            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, if (selecting) "선택 취소" else backDescription) }
             Text(if (selecting) "복원할 항목 선택" else "휴지통", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             if (!selecting && canEnter && entries.isNotEmpty()) IconButton(onClick = {
                 if (canRestore) selecting = true else stop?.invoke("휴지통에서 복구할 항목 선택") { selecting = true }

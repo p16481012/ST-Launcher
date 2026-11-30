@@ -115,6 +115,11 @@ data class LauncherUiState(
     val configuredPort: Int = 8000,
     val environment: EnvironmentStatus = EnvironmentStatus(),
     val termuxSetup: TermuxSetupState = TermuxSetupState(),
+    val commandPermissionDenied: Boolean = false,
+    val commandPermissionNeedsSettings: Boolean = false,
+    val setupTermuxNotFound: Boolean = false,
+    val installationPathDraft: String = "~/SillyTavern",
+    val installationPathError: String = "",
     // Navigation hint only; command access still requires a live doctor response.
     val previousInstallationKnown: Boolean = false,
     val environmentChecked: Boolean = false,

@@ -3,6 +3,7 @@ package app.tavernbridge.launcher.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.*
@@ -167,5 +168,41 @@ class LauncherBackNavigationTest {
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("홈 화면 바로가기").performScrollTo().assertIsDisplayed()
         compose.runOnIdle { assertEquals(MainSection.SETTINGS, vm.state.value.section) }
+    }
+
+    private val readyInstallation = LauncherUiState(isWorking = false, environmentChecked = true, backupsLoaded = true,
+        backupStorageReady = true, termuxSetup = TermuxSetupState(TermuxSetupStatus.READY),
+        previousInstallationKnown = true, environment = EnvironmentStatus(termuxInstalled = true,
+            commandPermissionGranted = true, managerConnected = true, sillyTavernInstalled = true))
+
+    /** Restore, delete and export all close the safety screen through this accepted-work transition. */
+    private fun assertAcceptedSafetyWorkShowsBackups(origin: LauncherUiState): LauncherUiState {
+        lateinit var vm: LauncherViewModel
+        compose.activityRule.scenario.onActivity { vm = ViewModelProvider(it)[LauncherViewModel::class.java] }
+        val shown = mutableStateOf(origin)
+        compose.setContent { LauncherScreen(shown.value, vm) }
+        compose.runOnIdle { shown.value = shown.value.visit(MainSection.BACKUPS, safetyOpen = true) }
+        compose.onNodeWithText("안전 사본·휴지통").assertIsDisplayed()
+        compose.onNodeWithText("지금 백업").assertDoesNotExist()
+        // The view model closes the screen and starts the work in one state update.
+        compose.runOnIdle { shown.value = shown.value.closeOperationDialogsForResult().copy(isWorking = true, workingLabel = "휴지통 항목 복원") }
+        compose.waitForIdle()
+        compose.runOnIdle { shown.value = shown.value.copy(isWorking = false, workingLabel = "") }
+        compose.onNodeWithText("지금 백업").assertIsDisplayed()
+        return shown.value
+    }
+
+    @Test fun safetyWorkOpenedFromBackupsReturnsToTheBackupScreenWithoutCrashing() {
+        val backups = readyInstallation.reselectRoot(MainSection.BACKUPS)
+        val after = assertAcceptedSafetyWorkShowsBackups(backups)
+        assertEquals(backups.navigation.entryId, after.navigation.entryId)
+        assertEquals(MainSection.HOME, after.previousScreen().section)
+    }
+
+    @Test fun safetyWorkOpenedFromSettingsShowsBackupsWithoutCrashing() {
+        val settings = readyInstallation.reselectRoot(MainSection.SETTINGS)
+        val after = assertAcceptedSafetyWorkShowsBackups(settings)
+        assertEquals(MainSection.SETTINGS, after.previousScreen().section)
+        assertEquals(settings.navigation.entryId, after.previousScreen().navigation.entryId)
     }
 }

@@ -51,13 +51,13 @@ private fun sharedUris(intent: Intent): List<Uri> {
         (0 until clip.itemCount).map { clip.getItemAt(it).uri ?: error("파일을 다시 공유해 주세요.") }
     }
     require(uris.isNotEmpty() && (intent.action != Intent.ACTION_SEND || uris.size == 1))
-    require(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "파일 읽기 권한이 없어요. 원래 앱에서 다시 공유해 주세요." }
+    require(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "공유 앱이 파일 읽기 권한을 주지 않았어요." }
     // Android migrates standard EXTRA_STREAM shares to ClipData when they leave the sending process.
     // A crafted, different EXTRA_STREAM must not borrow old SAF grants held by the launcher.
     val grants = intent.clipData
     require(grants != null && grants.itemCount in 1..MAX_SHARED_CARDS &&
         uris.all { uri -> uri.toString().length <= 8192 && (0 until grants.itemCount).any { grants.getItemAt(it).uri == uri } }) {
-        "공유한 파일과 읽기 권한이 일치하지 않아요. 원래 앱에서 다시 공유해 주세요."
+        "공유한 파일과 읽기 권한이 일치하지 않아요."
     }
     return uris.distinct()
 }
@@ -85,7 +85,21 @@ internal class ShareImportModel(app: Application) : AndroidViewModel(app) {
         dir.delete()
     }
 
-    fun receive(intent: Intent) {
+    fun receive(intent: Intent) = receiveUris { sharedUris(intent) }
+
+    // Only called by ACTION_OPEN_DOCUMENT's result. Never retry the rejected inbound URI
+    // using a previously retained grant; receiveCard checks each freshly selected URI.
+    fun receivePicked(picked: List<Uri>, request: Int) {
+        if (picked.isEmpty() || request != version || state.step != ShareStep.INVALID) return
+        receiveUris {
+            require(picked.size in 1..MAX_SHARED_CARDS) { "한 번에 20개까지 넣을 수 있어요." }
+            require(picked.all { it.toString().length <= 8192 }) { "선택한 파일 주소를 확인하지 못했어요." }
+            picked.distinct()
+        }
+    }
+    val currentRequest: Int get() = version
+
+    private fun receiveUris(getUris: () -> List<Uri>) {
         if (state.step == ShareStep.SAVING) return
         val previous = job
         val previousDir = activeDir
@@ -99,7 +113,7 @@ internal class ShareImportModel(app: Application) : AndroidViewModel(app) {
         val v = ++version
         started = true
         state = CardScreenState()
-        val uris = try { sharedUris(intent) } catch (e: Exception) {
+        val uris = try { getUris() } catch (e: Exception) {
             state = state.copy(step = ShareStep.INVALID, detail = e.message ?: "공유 파일을 열 수 없어요.")
             return
         }

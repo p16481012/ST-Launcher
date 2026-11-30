@@ -134,7 +134,9 @@ internal fun V2ToolsScreen(state: LauncherUiState, viewModel: LauncherViewModel,
                             onCheckDetail = viewModel::loadExtensionDetailVersion,
                             onUpdateAll = viewModel::updateCheckedExtensions, stopState = state)
                         ToolPage.FILES -> ToolFolder(state, viewModel, goBack, twoFileColumns)
-                        ToolPage.DATA_LIBRARY -> DataLibraryScreen(state, viewModel.dataLibrary, viewModel::runLibrary, goBack)
+                        ToolPage.DATA_LIBRARY -> DataLibraryScreen(state, viewModel.dataLibrary, viewModel::runLibrary, goBack) { close ->
+                            TavernTrashScreen(state, viewModel::readSillyTavernTrash, viewModel::restoreTrashedFile, close, "자료 관리 복구 기록으로 돌아가기")
+                        }
                         ToolPage.INDEX -> Unit
                     }
                 }

@@ -88,7 +88,8 @@ internal fun SetupScreen(
         if (importPage) showImport = false else requested = step - 1
     }
     if (importPage) {
-        SetupImportPage(canInstall, { showImport = false }, onPickInstallation, onInspectInstallation, onImportBackup)
+        SetupImportPage(canInstall, { showImport = false }, onPickInstallation, onInspectInstallation, onImportBackup,
+            state.installationPathDraft, state.installationPathError)
         return
     }
 
@@ -209,15 +210,20 @@ internal fun SetupScreen(
                             SetupPrimary("다음", ready) { requested = 2 }
                             if (ready) V2NavigationRow("Termux 열기", onOpenTermux, description = "Termux 앱이 열려요.")
                         } else if (ready) {
+                            if (state.setupTermuxNotFound) SettingsCaption("이 휴대폰에서 Termux를 찾지 못했어요. F-Droid에서 설치한 뒤 Termux를 한 번 열어 주세요.")
                             SetupPrimary("F-Droid에서 받기", true, onDownloadTermux)
                             V2QuietAction("이미 설치했어요", onVerifyTermux, Modifier.fillMaxWidth())
                         }
                     }
                     2 -> {
-                        SetupPrimary(if (env.commandPermissionGranted) "다음" else "권한 허용", ready) {
-                            if (env.commandPermissionGranted) requested = 3 else onRequestPermission()
+                        val settingsOnly = !env.commandPermissionGranted && state.commandPermissionNeedsSettings
+                        if (!env.commandPermissionGranted && state.commandPermissionDenied) SettingsCaption(
+                            if (settingsOnly) "Android가 권한 창을 다시 띄우지 않아요. 앱 설정 → 권한 → 추가 권한에서 ‘Termux 환경에서 명령 실행’을 허용해 주세요."
+                            else "실행 권한이 없어 아직 연결할 수 없어요. 권한을 다시 요청하거나 앱 설정에서 허용해 주세요.")
+                        SetupPrimary(if (env.commandPermissionGranted) "다음" else if (settingsOnly) "앱 권한 설정 열기" else "권한 허용", ready) {
+                            if (env.commandPermissionGranted) requested = 3 else if (settingsOnly) onOpenPermissionSettings() else onRequestPermission()
                         }
-                        if (ready) V2NavigationRow("앱 권한 설정 열기", onOpenPermissionSettings, description = "Android 설정 앱이 열려요.")
+                        if (ready && !settingsOnly) V2NavigationRow("앱 권한 설정 열기", onOpenPermissionSettings, description = "Android 설정 앱이 열려요.")
                     }
                     3 -> {
                         val setup = state.termuxSetup
@@ -264,7 +270,7 @@ internal fun SetupScreen(
 
 @Composable
 private fun SetupImportPage(enabled: Boolean, back: () -> Unit, pick: () -> Unit,
-    inspect: (String) -> Unit, fromZip: () -> Unit) {
+    inspect: (String) -> Unit, fromZip: () -> Unit, pathDraft: String, pathError: String) {
     var pathPrompt by rememberSaveable { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -280,9 +286,11 @@ private fun SetupImportPage(enabled: Boolean, back: () -> Unit, pick: () -> Unit
                 V2NavigationRow("Termux 폴더 경로 입력", { pathPrompt = true }, leadingIcon = { Icon(Icons.Outlined.Terminal, null) })
                 V2NavigationRow("전체 설치 ZIP에서 복원", fromZip, description = "ZIP을 선택할 파일 앱이 열려요.")
             } else SettingsCaption("서버와 진행 중인 작업을 종료한 뒤 가져올 수 있어요.")
+            if (pathError.isNotBlank()) SettingsCaption(pathError)
         }
     }
-    if (pathPrompt) ExistingInstallationPathDialog(enabled, onDismiss = { pathPrompt = false }, onInspect = inspect)
+    if (pathPrompt) ExistingInstallationPathDialog(enabled, onDismiss = { pathPrompt = false }, onInspect = inspect,
+        initialPath = pathDraft, previousError = pathError)
 }
 
 @Composable

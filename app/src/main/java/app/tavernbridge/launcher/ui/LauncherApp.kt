@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -285,9 +286,11 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
             viewModel::checkPcZipReplacement, { viewModel.cancelCurrentOperation() }, viewModel::togglePcZipAvatars, viewModel::applyPcZip)
     }
     var browserPickerOpen by rememberSaveable { mutableStateOf(false) }
+    val permissionActivity = androidx.activity.compose.LocalActivity.current
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted -> viewModel.onCommandPermissionResult(granted) }
+    ) { granted -> viewModel.onCommandPermissionResult(granted,
+        !granted && permissionActivity?.shouldShowRequestPermissionRationale(TermuxContract.PERMISSION_RUN_COMMAND) == false) }
     val backupPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -636,13 +639,17 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = { Column {
+        bottomBar = {
+          val showTabs = !setupFullScreen && !useRail
+          // The tab bar consumes navigation insets itself. Without tabs, protect BOTH
+          // the folded task and its notice, including a system bar on the side.
+          Column(if (showTabs) Modifier else Modifier.navigationBarsPadding()) {
             if (localTransfer != null && localFolded && snackbarHostState.currentSnackbarData == null)
                 WorkingMiniBar(localTransfer.work.phase, localTransfer.work) { localFolded = false }
             if (state.isWorking && progressFolded && snackbarHostState.currentSnackbarData == null)
                 WorkingMiniBar(state.workingLabel, state.workProgress) { progressFolded = false }
             V2NoticeHost(snackbarHostState)
-            if (!setupFullScreen && !useRail) V2TabBar(tab, selectTab)
+            if (showTabs) V2TabBar(tab, selectTab)
         } },
     ) { padding ->
         Box(
@@ -778,7 +785,7 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
                             onOpenTermux = viewModel::openTermux,
                             onRequestPermission = { permissionLauncher.launch(TermuxContract.PERMISSION_RUN_COMMAND) },
                             onOpenPermissionSettings = viewModel::openPermissionSettings,
-                            onVerifyTermux = viewModel::verifyTermuxSetup,
+                            onVerifyTermux = viewModel::checkTermuxInstalledFromSetup,
                             onConfirmFirstConnection = viewModel::confirmFirstConnection,
                             onOpenSetupTermux = viewModel::openTermuxForSetup,
                             onConnect = viewModel::connectManager,
@@ -1075,12 +1082,16 @@ internal fun BackupStorageSetupCard(
     onOpenTermux: () -> Unit,
     onRefresh: () -> Unit,
     onCopied: () -> Unit,
+    checking: Boolean = false,
+    canCheck: Boolean = true,
 ) {
     val clipboard = LocalClipboardManager.current
     var copiedAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     LaunchedEffect(copiedAt) { if (copiedAt > 0) { delay(3_000); copiedAt = 0L } }
     var checkOnReturn by rememberSaveable { mutableStateOf(false) }
-    val check by androidx.compose.runtime.rememberUpdatedState(onRefresh)
+    var requested by rememberSaveable { mutableStateOf(false) }
+    val runCheck = { requested = true; onRefresh() }
+    val check by androidx.compose.runtime.rememberUpdatedState(runCheck)
     val lifecycle = androidx.compose.ui.platform.LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
     androidx.compose.runtime.DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -1120,11 +1131,12 @@ internal fun BackupStorageSetupCard(
                 Text(if (copiedAt > 0) "복사됨" else command, Modifier.padding(12.dp), fontFamily = V2Mono,
                     color = if (copiedAt > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
             }
-            Button(onClick = onRefresh, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            if (requested && !checking) Text("아직 Download 연결이 확인되지 않았어요. Termux의 저장공간 권한을 허용한 뒤 다시 확인해 주세요.")
+            Button(onClick = runCheck, enabled = canCheck && !checking, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 shape = RoundedCornerShape(14.dp)) {
                 Icon(Icons.Outlined.Refresh, null)
                 Spacer(Modifier.width(8.dp))
-                Text("연결 확인")
+                Text(if (checking) "저장공간 확인 중…" else "연결 확인")
             }
             V2QuietAction("Termux 열기", {
                 checkOnReturn = true

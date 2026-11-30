@@ -775,18 +775,20 @@ class LauncherRepository(private val context: Context) {
     }
 
     internal suspend fun previewPcZip(file: SharedImportStaging.Transfer, map: Map<String, String>?, impact: Boolean = false,
-        archiveRevision: String? = null, includeAvatars: Boolean = true):
+        archiveRevision: String? = null, includeAvatars: Boolean = true, plaintext: Boolean = false):
         Pair<PcZipPreview, TermuxCommandResult> {
         val mappingArg = map?.let { " " + shellQuote(pcZipMapping(it)) } ?: if (impact || archiveRevision != null) " ''" else ""
         val flag = (if (impact) " replace-impact" else if (archiveRevision != null) " merge-preview" else "") +
             (archiveRevision?.let { " " + shellQuote(it) } ?: "")
         require(includeAvatars || archiveRevision != null)
         val options = if (includeAvatars) "" else " skip-avatars"
+        if (plaintext) importStaging.markPlainReader(file, finished = false)
         val result = runManager("import-preview ${shellQuote(file.name)}$mappingArg$flag$options", 45 * 60_000L)
         check(result.isSuccess) { result.readableError() }
         check(!result.stdoutTruncated) { "ZIP 미리보기 응답이 잘렸어요. 아무 파일도 바꾸지 않았어요." }
         val parsed = parsePcZipPreview(result.stdout)
         check(parsed.avatarsIncluded == includeAvatars) { "페르소나 그림 선택을 확인하지 못했어요. ZIP을 다시 확인해 주세요." }
+        if (plaintext) importStaging.markPlainReader(file, finished = true)
         return parsed to result
     }
 
@@ -796,6 +798,7 @@ class LauncherRepository(private val context: Context) {
             "import-merge ${shellQuote(file.name)} ${shellQuote(preview.archive)} ${shellQuote(preview.installation)} ${shellQuote(pcZipMapping(preview.profiles))}" +
                 if (preview.avatarsIncluded) "" else " skip-avatars"
         }
+        if (preview.fromEncrypted) importStaging.markPlainReader(file, finished = false)
         return dispatchStagedTransfer(file, args, 90 * 60_000L)
     }
 
@@ -818,10 +821,13 @@ class LauncherRepository(private val context: Context) {
         runManager("repair --sync-runtime-libraries", timeoutMillis = 60 * 60_000L)
 
     suspend fun logs(): TermuxCommandResult =
-        runExistingManager("server-logs 500", timeoutMillis = 20_000)
+        cleanServerLog(runExistingManager("server-logs 500", timeoutMillis = 20_000))
 
     suspend fun previousServerLogs(): TermuxCommandResult =
-        runExistingManager("previous-server-logs 800", timeoutMillis = 20_000)
+        cleanServerLog(runExistingManager("previous-server-logs 800", timeoutMillis = 20_000))
+
+    private fun cleanServerLog(result: TermuxCommandResult) = result.copy(
+        stdout = redactSensitiveText(WorkProgressParser.cleanTerminalText(result.stdout), maxLength = null))
 
     suspend fun operationHistory(): TermuxCommandResult =
         runExistingManager("history 300", timeoutMillis = 20_000)

@@ -3416,6 +3416,18 @@ valid_full_installation() {
     git -c safe.directory="$root" -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$root" cat-file -e 'HEAD^{commit}' 2>/dev/null
 }
 
+restore_data_placeholder() {
+    local repo="$1" data="$2" record
+    # data/.gitkeep is program scaffolding, not a user profile. Restore only
+    # the tracked *empty regular file*, never bytes from an incoming Git object.
+    [[ -d "$repo/.git" ]] || return 0
+    record="$(git --no-replace-objects -c safe.directory="$repo" -C "$repo" ls-tree HEAD -- data/.gitkeep)" || return 1
+    [[ "$record" == "100644 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"$'\tdata/.gitkeep' ]] || return 0
+    [[ -d "$data" && ! -L "$data" && ! -L "$data/.gitkeep" ]] || return 1
+    if [[ -e "$data/.gitkeep" ]]; then [[ -f "$data/.gitkeep" ]]; return; fi
+    (set -C; : > "$data/.gitkeep")
+}
+
 sanitize_imported_git() {
     local root="$1" origin branch
     origin="$(git config --file "$root/.git/config" --no-includes --get remote.origin.url 2>/dev/null || true)"
@@ -3426,7 +3438,7 @@ sanitize_imported_git() {
     # Never carry executable hooks, SSH commands, filters, fsmonitor, included
     # config, or arbitrary npm cache/script configuration into the new install.
     rm -rf -- "$root/.git/hooks"
-    rm -f -- "$root/.git/config" "$root/.npmrc"
+    rm -f -- "$root/.git/config" "$root/.npmrc" || return 1
     git config --file "$root/.git/config" core.repositoryformatversion 0 || return 1
     git config --file "$root/.git/config" core.bare false || return 1
     git config --file "$root/.git/config" core.filemode false || return 1
@@ -3438,6 +3450,16 @@ sanitize_imported_git() {
         git config --file "$root/.git/config" "branch.$branch.remote" origin || return 1
         git config --file "$root/.git/config" "branch.$branch.merge" "refs/heads/$branch" || return 1
     fi
+    local npm_entry
+    npm_entry="$(git --no-replace-objects -c safe.directory="$root" -C "$root" ls-tree HEAD -- .npmrc)" || return 1
+    if [[ "$npm_entry" == "100644 blob "* || "$npm_entry" == "100755 blob "* ]]; then
+        # Never execute or materialize incoming npm settings. These fixed, reviewed
+        # bytes match upstream 1.19.1 (.npmrc blob a33f427f807116f2acb0aca27a7bccb4cda127b2).
+        (set -C; printf '%s\n' 'ignore-scripts=true' 'min-release-age=7' 'allow-directory=none' \
+            'allow-file=none' 'allow-git=none' '# Temporarily disabled due to an npm bug:' \
+            '# https://github.com/npm/cli/issues/9347' '# allow-remote=none' > "$root/.npmrc") || return 1
+    fi
+    restore_data_placeholder "$root" "$root/data"
 }
 
 resolve_install_source() {
@@ -4213,7 +4235,10 @@ restore_extracted_tree() {
             exit 26
         fi
     else
-        [[ ",$kinds," == *,user_data,* ]] && affected+=("data")
+        if [[ ",$kinds," == *,user_data,* ]]; then
+            restore_data_placeholder "$ST_HOME" "$extracted/data" || exit 24
+            affected+=("data")
+        fi
         if [[ ",$kinds," == *,extensions,* ]]; then
             affected+=("public/scripts/extensions/third-party")
             if [[ ",$kinds," != *,user_data,* ]]; then
@@ -4741,6 +4766,13 @@ probe_termux_repository() {
     return 1
 }
 
+recent_error_in_logs() {
+    # Successful provisioning copies the error-page templates on first start.
+    # Match only that exact success message, not real failures involving the same paths.
+    { grep -iHE 'error|failed|exception|fatal' "$@" 2>/dev/null || true; } |
+        { grep -vE ':[[:space:]]*Content file errors/[^[:space:]]+[.]html copied to [^[:space:]]*[/_]errors(/[^[:space:]]*)?[[:space:]]*$' || true; } | tail -n 1
+}
+
 diagnose() {
     local previous_operation previous_error_code
     previous_operation="$(last_result_value operation)"
@@ -4873,7 +4905,7 @@ diagnose() {
     record_processing "서버 프로세스 검사 완료 · 확인된 프로세스 ${node_process_count:-0}개"
 
     write_progress 0 "최근 오류 확인" "현재·이전 서버 로그에서 가장 최근의 오류 기록을 확인하고 있습니다."
-    last_error="$({ grep -iE 'error|failed|exception|fatal' "$SERVER_LOG" "$PREVIOUS_SERVER_LOG" "$LOG_FILE" 2>/dev/null || true; } | tail -n 1)"
+    last_error="$(recent_error_in_logs "$SERVER_LOG" "$PREVIOUS_SERVER_LOG" "$LOG_FILE")"
     echo "last_error_b64=$(printf '%s' "$last_error" | base64 -w 0 2>/dev/null || true)"
     record_processing "최근 오류 검사 완료 · $([[ -n "$last_error" ]] && echo '오류 기록 있음 (진단 결과에서 확인)' || echo '오류 기록 없음')"
     if (( ${#RESTORE_PENDING_WORKS[@]} )); then

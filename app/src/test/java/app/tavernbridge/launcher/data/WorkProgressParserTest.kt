@@ -8,6 +8,10 @@ import org.junit.Test
 import java.util.Base64
 
 class WorkProgressParserTest {
+    @Test fun serverOutputStripsTerminalColorAndBothTitleTerminatorsWithoutRemovingOrdinaryBrackets() {
+        val decorated = "\u001b[32mhello\u001b[0m\n\u001b]2;SillyTavern WebServer\u0007[ok]\u001b]0;old\u001b\\"
+        assertEquals("hello\n[ok]", WorkProgressParser.cleanTerminalText(decorated))
+    }
     @Test
     fun verifiedQuietCommandAddsOnlyADetailLogNotFakeMeasuredActivity() {
         val detail = Base64.getEncoder().encodeToString("프로세스 실행 중 · 새 처리 출력 없이 명령 완료 대기".toByteArray())

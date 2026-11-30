@@ -95,6 +95,7 @@ class DataLibraryFlowTest {
                     "\nname_b64=" + enc("새 이름.png") + "\nchats_moved=" + (if ("'${enc("characters/대화.png")}'" in args && " 'rename' " in args) 3 else 0)
                 args.startsWith("library-trash ") -> "group_id=$receiptId\nmoved=1\nskipped=0\nchats_moved=" + if(args.endsWith(" '1'")) 3 else 0
                 args.startsWith("library-undo ") -> "restored=1\nskipped=0"
+                args.startsWith("library-history ") -> ""
                 args.startsWith("library-usage ") -> "state=" + assetUse + "\ndetail_b64=" + enc("검사 결과")
                 args.startsWith("library-preview ") -> previewOutput(args)
                 args.startsWith("library-list ") -> (when {
@@ -123,12 +124,24 @@ class DataLibraryFlowTest {
         ui.setContent {
             SillyTavernLauncherTheme(AppTheme.LIGHT,DisplayPreferences(reducedMotion=true)) {
                 DataLibraryScreen(LauncherUiState(isWorking=false,environment = EnvironmentStatus(processRunning = serverRunning)),
-                    library, { writes += it }, {})
+                    library, { writes += it }, {}) { close ->
+                    TavernTrashScreen(LauncherUiState(isWorking = false), { TavernTrashPage(emptyList(), "", 0) },
+                        { fail("No files should be changed when opening the trash") }, close, "자료 관리 복구 기록으로 돌아가기")
+                }
                 if (showChatAdvice) library.chatMoveNotices.pending.collectAsState().value?.let { kind ->
                     LibraryChatRefreshSheet(kind) { library.chatMoveNotices.acknowledge(kind) }
                 }
             }
         }
+    }
+    @Test fun emptyLibraryHistoryOpensTheFileTrashWithoutUndoingOrChangingAnything() {
+        launch()
+        ui.onNodeWithText("휴지통에서 되돌리기").performScrollTo().performClick()
+        ui.onNodeWithText("파일 휴지통 열기").performClick()
+        ui.onNodeWithText("휴지통이 비어 있어요.").assertExists()
+        ui.onNodeWithContentDescription("자료 관리 복구 기록으로 돌아가기").performClick()
+        ui.onNodeWithText("옮긴 작업 기록").assertExists()
+        ui.runOnIdle { assertTrue(writes.isEmpty()) }
     }
     @Test fun hubNeverRunsDeepChecksAndOrphanTrashNeedsSelectionAndConfirmation() {
         launch()

@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -46,8 +45,7 @@ internal fun SelectiveRestoreDialog(
                 if (confirming) {
                     item { Text("${choices.size}개 선택 · 같은 이름 덮어쓰기 ${choices.count { it.item.targetExists && it.conflict == SelectiveRestoreConflict.REPLACE }}개") }
                     item { Text("채팅에 연결된 캐릭터가 현재 설치에 없다면 그 캐릭터 PNG도 함께 선택해야 합니다. 조건이 맞지 않으면 변경 전에 중단합니다.", style = MaterialTheme.typography.bodySmall) }
-                    item { Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(backupBefore, { backupBefore = it })
+                    item { RestoreCheckRow(backupBefore, change = { backupBefore = it }) {
                         Text("복원 전에 현재 설치 전체 백업", Modifier.weight(1f))
                     } }
                     item { Text(if (backupBefore) "보호 ZIP에는 비밀 설정이 포함될 수 있으며 암호화되지 않습니다. 전체 백업만큼 시간·공간이 더 필요합니다." else "보호 백업을 만들지 않습니다. 덮어쓰기 선택 항목의 현재 내용은 사라집니다.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -58,11 +56,10 @@ internal fun SelectiveRestoreDialog(
                         val checked = item.relativePath in selected
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked, { chosen ->
+                                RestoreCheckRow(checked, enabled = item.profileExists && (checked || selected.size < 100), change = { chosen ->
                                         selected = if (chosen) (selected + item.relativePath).distinct().take(100) else selected - item.relativePath
                                         if (!chosen) replacements = replacements - item.relativePath
-                                    }, enabled = item.profileExists && (checked || selected.size < 100))
+                                    }) {
                                     Column(Modifier.weight(1f)) {
                                         Text(item.displayName)
                                         Text("${item.kind.label} · ${item.profile} · ${item.sizeBytes / 1024} KiB", style = MaterialTheme.typography.bodySmall)
@@ -70,10 +67,9 @@ internal fun SelectiveRestoreDialog(
                                 }
                                 if (!item.profileExists) Text("현재 설치에 이 사용자 폴더가 없어 선택할 수 없습니다.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                                 if (item.missingCharacter) Text("연결된 캐릭터 PNG도 함께 선택해야 합니다.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                if (item.targetExists && checked) Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(item.relativePath in replacements, { replace ->
+                                if (item.targetExists && checked) RestoreCheckRow(item.relativePath in replacements, change = { replace ->
                                         replacements = if (replace) (replacements + item.relativePath).distinct() else replacements - item.relativePath
-                                    })
+                                    }) {
                                     Text("같은 이름의 현재 파일 덮어쓰기\n선택하지 않으면 건너뜁니다.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                 }
                             }
@@ -95,7 +91,7 @@ internal fun SelectiveRestoreDialog(
         },
         confirmButton = {
             if (ready) V2DialogAction(tone = if (confirming) V2DialogTone.Danger else V2DialogTone.Primary, onClick = { if (confirming) onRestore(choices, backupBefore) else confirming = true }) { Text(if (confirming) "검사 후 복원" else "선택 내용 확인") }
-            else if (!confirming) V2DialogAction(onClick = onClose) { Text("확인") }
+            else if (!confirming) V2DialogAction(onClick = onClose) { Text("닫기") }
         },
         dismissButton = {
             val label = if (confirming) "이전" else "닫기"

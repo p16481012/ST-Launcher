@@ -429,6 +429,7 @@ function list() {
         try {
             directory(parent);
             const dir = fs.opendirSync(parent); try { let entry; while ((entry = dir.readSync())) {
+                if (entry.name === '.gitkeep' && entry.isFile() && !entry.isSymbolicLink()) continue;
                 if (candidates.length >= 2000) { skipped++; break; }
                 if (safeName(entry.name) && entry.isDirectory() && !entry.isSymbolicLink()) candidates.push(`${prefix}/${entry.name}`); else skipped++;
             } } finally { dir.closeSync(); }

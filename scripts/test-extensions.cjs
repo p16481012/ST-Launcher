@@ -27,6 +27,18 @@ function extension(name, gitRepo = true) {
 }
 let checks = 0;
 try {
+    const placeholder = path.join(globalRoot, '.gitkeep');
+    const skipped = () => Number(/^skipped_entries=(\d+)$/m.exec(ok(run('list')))[1]);
+    const baseline = skipped();
+    fs.writeFileSync(placeholder, '');
+    assert.strictEqual(skipped(), baseline);
+    fs.unlinkSync(placeholder);
+    if (process.platform !== 'win32') {
+        fs.symlinkSync('missing-file', placeholder);
+        assert.strictEqual(skipped(), baseline + 1);
+        fs.unlinkSync(placeholder);
+    }
+    checks++;
     const clean = extension('clean'); assert.strictEqual(row('clean')[9], '1', Buffer.from(row('clean')[10], 'base64').toString()); checks++;
     // Count only real character/chat files and installed extension manifests; never read file contents.
     for (const rel of ['data/user-a/characters/a.png', 'data/user-a/chats/A/one.jsonl',

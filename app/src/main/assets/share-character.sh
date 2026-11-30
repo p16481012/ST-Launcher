@@ -17,8 +17,10 @@ const safeUser = s => !!s && s !== '.' && !s.startsWith('.') && !s.startsWith('_
 const rows = new Uint32Array(256);
 for (let n=0;n<256;n++){let c=n;for(let b=0;b<8;b++)c=(c&1)?0xedb88320^(c>>>1):c>>>1;rows[n]=c;}
 function cardName(buf){
-    const invalid = ()=>fail(110,'캐릭터 정보가 없는 그림이에요. 원본 PNG 파일을 다시 받아 주세요.');
-    if (buf.length<45 || buf.subarray(0,8).toString('hex')!=='89504e470d0a1a0a') invalid();
+    const invalid = ()=>fail(110,'PNG가 손상되었거나 끝까지 저장되지 않았어요. 원본 파일을 다시 골라 주세요.');
+    const badMetadata = ()=>fail(110,'카드 설정은 있지만 내용을 읽을 수 없어요. 원본 PNG 파일을 확인해 주세요.');
+    if (buf.subarray(0,8).toString('hex')!=='89504e470d0a1a0a') fail(110,'캐릭터 카드는 PNG만 넣을 수 있어요.');
+    if (buf.length<45) invalid();
     let p=8, seenData=false, ended=false, chunks=0; const tags=new Map();
     while (p+12<=buf.length && ++chunks<=65536){
         const len=buf.readUInt32BE(p), type=buf.toString('latin1',p+4,p+8), end=p+8+len;
@@ -27,21 +29,22 @@ function cardName(buf){
         if(((~crc)>>>0)!==buf.readUInt32BE(end))invalid();
         if(type==='tEXt'){
             const body=buf.subarray(p+8,end), nul=body.subarray(0,80).indexOf(0);
-            const key=nul>0?body.toString('latin1',0,nul):'';
-            if(key==='chara'||key==='ccv3'){if(tags.has(key))invalid();tags.set(key,body.subarray(nul+1));}
+            const key=nul>0?body.toString('latin1',0,nul).toLowerCase():'';
+            if(key==='chara'||key==='ccv3'){if(tags.has(key))badMetadata();tags.set(key,body.subarray(nul+1));}
         }
         if(type==='IDAT')seenData=true;
         p=end+4;
         if(type==='IEND'){ended=len===0 && p===buf.length;break;}
     }
-    if(!ended||!seenData||!tags.size)invalid();
-    const bytes=tags.get('ccv3')??tags.get('chara'), encoded=bytes.toString('latin1');
-    // A character at a time rather than a recursive regex over a multi-MB string.
-    if(encoded.length%4!==0 || /[^A-Za-z0-9+/=]/.test(encoded))invalid();
-    const decoded=Buffer.from(encoded,'base64');if(decoded.toString('base64')!==encoded)invalid();
-    let json;try{json=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(decoded));}catch{invalid();}
+    if(!ended||!seenData)invalid();
+    if(!tags.size)fail(110,'그림 안에 캐릭터 설정이 없어요. 원본 PNG를 확인해 주세요.');
+    const bytes=tags.get('ccv3')??tags.get('chara');
+    const encoded=bytes.toString('latin1').replace(/[ \t\r\n]+/g,'').replace(/-/g,'+').replace(/_/g,'/');
+    const decoded=Buffer.from(encoded,'base64'), canonical=decoded.toString('base64');
+    if(!decoded.length || (canonical!==encoded && canonical.replace(/=+$/,'')!==encoded))badMetadata();
+    let json;try{json=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(decoded));}catch{badMetadata();}
     const v= json?.data?.name ?? json?.name;
-    if(typeof v!=='string'||!v.trim())invalid();return v.trim();
+    if(typeof v!=='string'||!v.trim())fail(110,'카드 설정에 캐릭터 이름이 없어요. 원본 파일을 확인해 주세요.');return v.trim();
 }
 function stem(s){
     let clean=s.replace(/[\\/:*?"<>|\x00-\x1f\x7f-\x9f]/g,'').trim().replace(/^[. ]+|[. ]+$/g,'').replace(/\.png$/i,'').trim().replace(/[. ]+$/g,'');

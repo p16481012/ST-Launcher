@@ -33,4 +33,26 @@ class OperationResultSurfaceTest {
         val before = LauncherUiState(section = MainSection.SETTINGS)
         assertSame(before, before.closeOperationDialogsForResult())
     }
+
+    @Test fun safetyWorkOpenedFromBackupsReturnsToThatVisit() {
+        val backups = LauncherUiState().reselectRoot(MainSection.BACKUPS)
+        val after = backups.visit(MainSection.BACKUPS, safetyOpen = true).closeOperationDialogsForResult()
+        assertFalse(after.safetyInventory.open)
+        assertEquals(MainSection.BACKUPS, after.section)
+        assertEquals(backups.navigation.entryId, after.navigation.entryId)
+        assertEquals(backups.navigation.previous, after.navigation.previous)
+    }
+
+    @Test fun safetyWorkOpenedElsewhereGetsANewBackupVisitAndKeepsItsOrigin() {
+        val settings = LauncherUiState().reselectRoot(MainSection.SETTINGS)
+        val safety = settings.visit(MainSection.BACKUPS, safetyOpen = true)
+        val after = safety.closeOperationDialogsForResult()
+        assertFalse(after.safetyInventory.open)
+        assertEquals(MainSection.BACKUPS, after.section)
+        assertEquals(safety.navigation.nextId, after.navigation.entryId)
+        assertTrue(after.navigation.nextId > after.navigation.entryId)
+        assertEquals(safety.navigation.previous, after.navigation.previous)
+        assertEquals(settings.navigation.entryId, after.previousScreen().navigation.entryId)
+        assertEquals(MainSection.SETTINGS, after.previousScreen().section)
+    }
 }

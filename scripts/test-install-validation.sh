@@ -90,6 +90,7 @@ echo 'PASS: npm bundled parser discovery supports npm-cli layout and system pref
 
 export ST_HOME="$TEST_ROOT/unused" ST_LAUNCHER_HOME="$TEST_ROOT/launcher" ST_DOWNLOAD_DIR="$TEST_ROOT/downloads" PREFIX="$TEST_ROOT/prefix-unused"
 source "$ROOT_DIR/app/src/main/assets/manager.sh"
+bash "$ROOT_DIR/scripts/test-restored-project-policy.sh"
 mkdir -p "$TEST_ROOT/content/node_modules/package" "$TEST_ROOT/content/data"
 printf before > "$TEST_ROOT/content/data/state.txt"
 printf dependency > "$TEST_ROOT/content/node_modules/package/file.txt"

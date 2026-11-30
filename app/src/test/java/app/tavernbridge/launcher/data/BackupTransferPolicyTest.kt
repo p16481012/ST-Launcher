@@ -26,6 +26,19 @@ class BackupTransferPolicyTest {
         assertThrows(IllegalArgumentException::class.java) { BackupTransferPolicy.validateSource(name, 0, name, 0) }
     }
 
+    @Test fun openedDocumentBeatsStaleCatalogAndPipeMustHaveExactlyTheExpectedBytes() {
+        val bytes = byteArrayOf(80, 75, 3, 4, 10, 20)
+        val regular = ByteArrayInputStream(bytes)
+        BackupTransferPolicy.checkOpenedZip(6, 6, regular) {}
+        assertEquals(2, regular.available())  // a large seekable ZIP is not read twice in full
+        assertThrows(IllegalArgumentException::class.java) { BackupTransferPolicy.checkOpenedZip(6, 5, bytes.inputStream()) {} }
+        BackupTransferPolicy.checkOpenedZip(6, -1, bytes.inputStream()) {}
+        for (size in listOf(5L, 7L)) assertThrows(IllegalArgumentException::class.java) {
+            BackupTransferPolicy.checkOpenedZip(size, -1, bytes.inputStream()) {}
+        }
+        assertThrows(IllegalArgumentException::class.java) { BackupTransferPolicy.checkOpenedZip(6, 6, ByteArray(6).inputStream()) {} }
+    }
+
     @Test fun checksOnlyRecognizedZipMagic() {
         assertTrue(BackupTransferPolicy.validZipSignature(byteArrayOf(0x50, 0x4b, 3, 4)))
         assertTrue(BackupTransferPolicy.validZipSignature(byteArrayOf(0x50, 0x4b, 5, 6)))

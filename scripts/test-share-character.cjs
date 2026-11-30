@@ -47,6 +47,8 @@ try {
     result(imported(make([['ccv3','abc!'],legacy])),110);
     result(imported(make([['chara',b64('{"data":{}}')]])),110);
     result(imported(make([legacy,legacy])),110);
+    result(imported(make([legacy,['CHARA',legacy[1]]])),110);
+    result(imported(make([['chara',legacy[1].replace(/.$/,'!')]])),110);
     const broken=Buffer.from(card);broken[30]^=1;result(imported(broken),110);
     result(imported(card,'Alice.png','skip',hashName,'0'.repeat(64)),110);
     result(imported(Buffer.alloc(20*1024*1024+1)),111);
@@ -59,7 +61,9 @@ try {
     assert.equal(Buffer.from(plan[1][2],'base64').toString(),'Alice (3).png');
     assert(Buffer.from(plan[2][2],'base64').length<=200);
     {
-        for(const [bytes,parsed] of [[card,'V3'],[make([legacy]),'V1'],[make([v2]),'V2']]){
+        const spaced = Buffer.from(JSON.stringify({data:{name:'봇 🐱'}})).toString('base64url').replace(/(.{4})/g,'$1\r\n');
+        for(const [bytes,parsed] of [[card,'V3'],[make([legacy]),'V1'],[make([v2]),'V2'],
+             [make([legacy,['CcV3',spaced]]),'봇 🐱'],[make([['CHARA',legacy[1]]]),'V1']]){
             const answer=result(imported(bytes,'Alice.png','rename'),0);
             assert(answer.includes('card_name='+b64(parsed)));
             const filename=Buffer.from(answer.match(/card_file=(.+)/)[1],'base64').toString();

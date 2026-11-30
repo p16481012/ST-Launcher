@@ -9,13 +9,15 @@ object WorkProgressParser {
     private val ansiOperatingSystemCommand = Regex("\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)")
 
     /** The same sanitized text reaches the short preview, expanded view and clipboard. */
-    private fun safeOperationLog(text: String): String {
-        val clean = text.replace(ansiOperatingSystemCommand, "")
+    internal fun cleanTerminalText(text: String): String =
+        text.replace(ansiOperatingSystemCommand, "")
             .replace(ansiControlSequence, "")
             .filter { char ->
                 (char == '\n' || char == '\t' || !char.isISOControl()) &&
                     Character.getType(char) != Character.FORMAT.toInt()
             }
+    private fun safeOperationLog(text: String): String {
+        val clean = cleanTerminalText(text)
         // Redact before the length limit so cutting off a secret's field name
         // cannot expose its value at the start of the retained tail.
         return redactSensitiveText(clean, maxLength = null).takeLast(40_000).trim()
