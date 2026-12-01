@@ -14,6 +14,7 @@ import app.tavernbridge.launcher.data.LibraryCardImport
 import app.tavernbridge.launcher.data.LibraryKind
 import app.tavernbridge.launcher.data.hexDigest
 import app.tavernbridge.launcher.data.libraryDecode
+import app.tavernbridge.launcher.share.normalizeCardImage
 import app.tavernbridge.launcher.share.readPngCard
 import app.tavernbridge.launcher.share.realExifCard
 import app.tavernbridge.launcher.termux.TermuxCommandResult
@@ -40,10 +41,14 @@ class LibraryCardImageImportTest {
     private fun cleanupVerified() = assertTrue(LibraryCardImport.cacheRoot(context).listFiles().orEmpty().isEmpty())
 
     @Test fun selectedJpegAndWebpUseConfirmedPngBytesAndLeaveOriginalsAlone() = runBlocking {
-        val inputs = listOf(source(".jpeg"), source(".webp"))
-        val images = listOf(realExifCard("JPEG", "Kim"), realExifCard("WebP", "Kim"))
+        val inputs = listOf(source(".jpeg"), source(".webp"), source(".png"))
         var calls = 0
         try {
+            val jpeg = realExifCard("JPEG", "Kim")
+            inputs.first().writeBytes(jpeg)
+            val native = normalizeCardImage(inputs.first(), checkNotNull(inputs.first().parentFile)).file
+            val png = try { native.readBytes() } finally { native.delete() }
+            val images = listOf(jpeg, realExifCard("WebP", "Kim"), png)
             val library = DataLibraryAccess(context, { listOf("default-user") }) { command, _ ->
                 assertTrue(command.startsWith("library-import "))
                 val args = Regex("'([^']*)'").findAll(command).map { it.groupValues[1] }.toList()
@@ -54,6 +59,7 @@ class LibraryCardImageImportTest {
                     arrayOf(args[2]), null)!!.use { check(it.moveToFirst()); it.getLong(0) }
                 val bytes = context.contentResolver.openInputStream(ContentUris.withAppendedId(downloads, id))!!.use { it.readBytes() }
                 assertEquals("Kim" to "Writer", readPngCard(bytes.inputStream(), bytes.size.toLong()))
+                if (calls == 2) assertArrayEquals(png, bytes)
                 assertEquals(MessageDigest.getInstance("SHA-256").apply { update(bytes) }.hexDigest(), args[4])
                 calls++
                 TermuxCommandResult("", "imported_b64=" + args[3], "", 0, Activity.RESULT_OK, "")
@@ -62,14 +68,14 @@ class LibraryCardImageImportTest {
                 file.writeBytes(image)
                 library.plan(uri(file), LibraryKind.CARDS).also {
                     assertEquals("", it.rejection)
-                    assertTrue(it.info, it.info.contains("→ PNG"))
+                    assertEquals(it.info, file.extension != "png", it.info.contains("→ PNG"))
                 }
             }
             assertEquals(0, calls)
             cleanupVerified()
             val request = library.import("default-user", LibraryKind.CARDS, plans)
             assertTrue(request.execute().isSuccess)
-            assertEquals(2, calls)
+            assertEquals(3, calls)
             for ((file, image) in inputs.zip(images)) assertArrayEquals(image, file.readBytes())
             cleanupVerified()
         } finally { inputs.forEach { it.delete() } }
