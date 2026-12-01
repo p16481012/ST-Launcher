@@ -33,7 +33,7 @@ class ShareCardImportTest {
                 { _,_ -> }, { fail("No file was approved") }, {}, {}, {}, { picks++ })
         } }
         ui.onNodeWithText("디스코드", substring = true).assertDoesNotExist()
-        ui.onNodeWithText("원본 PNG 다시 선택").performClick()
+        ui.onNodeWithText("원본 카드 다시 선택").performClick()
         ui.runOnIdle { assertEquals(1, picks) }
     }
 
@@ -108,31 +108,52 @@ class ShareCardIntentTest {
         val meta = ("CcV3\u0000"+Base64.getEncoder().withoutPadding().encodeToString(
             """{"data":{"name":"$title"}}""".toByteArray())).toByteArray()
         val type = "tEXt".toByteArray()
-        val uri = checkNotNull(ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"st-card-test-${java.util.UUID.randomUUID()}.png")
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,"image/png")
-                put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
-            }))
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-        try {
-            DataOutputStream(checkNotNull(ctx.contentResolver.openOutputStream(uri))).use { out ->
+        val card = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).use { out ->
                 out.write(image,0,image.size-12);out.writeInt(meta.size);out.write(type);out.write(meta)
                 out.writeInt(CRC32().apply { update(type);update(meta) }.value.toInt())
                 out.write(image,image.size-12,12)
             }
+        }.toByteArray()
+        assertSharedPreview(title, "image/png", "png", card, "PNG ·")
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test fun realJpegShareOffersConvertedCardWithoutChangingTheSharedFile() {
+        val title = "JPEG 공유 검증"
+        assertSharedPreview(title, "image/jpeg", "jpg", realExifCard("JPEG", title), "JPEG → PNG")
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test fun realWebpShareOffersConvertedCardWithoutChangingTheSharedFile() {
+        val title = "WebP 공유 검증"
+        assertSharedPreview(title, "image/webp", "webp", realExifCard("WebP", title), "WebP → PNG")
+    }
+
+    private fun assertSharedPreview(title: String, mime: String, extension: String, card: ByteArray, format: String) {
+        val uri = checkNotNull(ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,"st-card-test-${java.util.UUID.randomUUID()}.$extension")
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE,mime)
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING,1)
+            }))
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        try {
+            checkNotNull(ctx.contentResolver.openOutputStream(uri)).use { it.write(card) }
             ctx.contentResolver.update(uri,android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.IS_PENDING,0)
             },null,null)
             // Deliver the URI, on this intent, with a matching ClipData and actual OS grant.
             ctx.grantUriPermission(ctx.packageName,uri,flags)
-            val intent = Intent(ctx, ShareImportActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/png")
-                .putExtra(Intent.EXTRA_STREAM,uri).addFlags(flags).apply { clipData=android.content.ClipData.newRawUri("PNG",uri) }
+            val intent = Intent(ctx, ShareImportActivity::class.java).setAction(Intent.ACTION_SEND).setType(mime)
+                .putExtra(Intent.EXTRA_STREAM,uri).addFlags(flags).apply { clipData=android.content.ClipData.newRawUri("card",uri) }
             ActivityScenario.launch<ShareImportActivity>(intent).use {
                 ui.waitUntil(20_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText(title).assertIsDisplayed()
+                ui.onNodeWithText(format, substring = true).assertExists()
                 // Never tap import: getting the file is not consent to publish it.
             }
+            checkNotNull(ctx.contentResolver.openInputStream(uri)).use { assertArrayEquals(card, it.readBytes()) }
         } finally {
             try { ctx.revokeUriPermission(uri,flags) } finally { ctx.contentResolver.delete(uri,null,null) }
         }
@@ -146,7 +167,7 @@ class ShareCardIntentTest {
             }
         ActivityScenario.launch<ShareImportActivity>(intent).use {
             ui.onNodeWithText("공유 앱이 파일 읽기 권한을 주지 않았어요.").assertExists()
-            ui.onNodeWithText("원본 PNG 다시 선택").assertHasClickAction()
+            ui.onNodeWithText("원본 카드 다시 선택").assertHasClickAction()
             ui.onNodeWithText("확인").performClick()
             ui.waitUntil(5_000) { it.state == androidx.lifecycle.Lifecycle.State.DESTROYED }
         }

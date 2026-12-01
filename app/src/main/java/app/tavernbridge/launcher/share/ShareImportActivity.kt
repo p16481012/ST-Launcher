@@ -96,9 +96,9 @@ internal fun ShareImportScreen(state: CardScreenState, close: () -> Unit, select
                 ShareStep.INVALID -> {
                     Text(state.detail, style = font.headlineSmall)
                     if (state.detail == CARD_WITHOUT_METADATA)
-                        SettingsCaption("미리보기 이미지만 저장하면 설정이 빠질 수 있어요. 받은 원본 PNG를 선택해 주세요.")
+                        SettingsCaption("미리보기 이미지만 저장하면 설정이 빠질 수 있어요. 캐릭터 설정이 들어 있는 원본 카드를 선택해 주세요.")
                     if (state.incoming.size > 1) state.incoming.forEach { SettingsGroup { SettingsRow(it.label, caption = it.error) } }
-                    SettingsGroup { SettingsRow("원본 PNG 다시 선택", caption = "파일 앱이 열려요. 선택한 원본을 다시 확인해요.", onClick = pickOriginal) }
+                    SettingsGroup { SettingsRow("원본 카드 다시 선택", caption = "파일 앱이 열려요. 선택한 원본을 다시 확인해요.", onClick = pickOriginal) }
                 }
                 ShareStep.DONE -> {
                     val saved = state.results.filter { it.filename != null }
@@ -126,7 +126,8 @@ internal fun ShareImportScreen(state: CardScreenState, close: () -> Unit, select
                                 Modifier.size(72.dp, 96.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop) }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(card.name, style = font.titleLarge)
-                                SettingsCaption("PNG · " + humanBytes(card.file.length()))
+                                val format = if (card.sourceFormat == "PNG") "PNG" else "${card.sourceFormat} → PNG"
+                                SettingsCaption("$format · " + humanBytes(card.file.length()))
                                 if (card.creator.isNotBlank()) SettingsCaption("만든 이 · " + card.creator)
                             }
                         }

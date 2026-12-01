@@ -82,6 +82,9 @@ jobs:
           mkdir -p visual-results
           adb shell am instrument -w -r -e package app.tavernbridge.launcher.ui app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/instrumentation.txt
           grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/instrumentation.txt
+          for required in realJpegShareOffersConvertedCardWithoutChangingTheSharedFile realWebpShareOffersConvertedCardWithoutChangingTheSharedFile selectedJpegAndWebpUseConfirmedPngBytesAndLeaveOriginalsAlone changedJpegAtSameUriIsNotAllowedByAStillValidOldConfirmation jpegAndWebpBecomeFullResolutionPngWithAllMetadataAndCorrectOrientation; do
+            grep -Fq "test=$required" visual-results/instrumentation.txt
+          done
           for required in unindexedPipeIsMeasuredBeforePickerAndEncryptsWithoutChangingOriginal createConflictNamesTheExistingTypeAndOffersANewNameBeforeSubmitting; do
             grep -Fq "test=$required" visual-results/instrumentation.txt
           done

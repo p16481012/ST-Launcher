@@ -23,10 +23,10 @@ import kotlinx.coroutines.ensureActive
 internal const val MAX_CARD_BYTES = 20 * 1024 * 1024
 internal const val MAX_SHARED_CARDS = 20
 internal data class SharedCard(val file: File, val label: String, val name: String, val creator: String,
-    val hash: String, val preview: Bitmap?)
+    val hash: String, val preview: Bitmap?, val sourceFormat: String = "PNG")
 internal data class IncomingCard(val label: String, val card: SharedCard? = null, val error: String = "")
 internal const val CARD_WITHOUT_METADATA = "그림 안에 캐릭터 설정이 없어요."
-internal const val TERMUX_CARD_GRANT_HINT = "Termux가 이 파일의 읽기 권한을 전달하지 않았어요. 아래 ‘원본 PNG 다시 선택’에서 파일을 직접 골라 주세요."
+internal const val TERMUX_CARD_GRANT_HINT = "Termux가 이 파일의 읽기 권한을 전달하지 않았어요. 아래 ‘원본 카드 다시 선택’에서 파일을 직접 골라 주세요."
 
 private fun bad(): Nothing = throw IllegalArgumentException("카드 설정은 있지만 내용을 읽을 수 없어요. 원본 PNG 파일을 확인해 주세요.")
 private fun badImage(): Nothing = throw IllegalArgumentException("PNG가 손상되었거나 끝까지 저장되지 않았어요. 원본 파일을 다시 골라 주세요.")
@@ -125,11 +125,34 @@ internal fun readPngCard(source: InputStream, size: Long?): Pair<String,String> 
     }
 }
 
-private fun cardText(s: String) = s.replace(Regex("[\\p{Cc}\\p{Cf}]")," ").trim().take(200)
+internal fun cardText(s: String) = s.replace(Regex("[\\p{Cc}\\p{Cf}]")," ").trim().take(200)
+
+internal fun cardImportLabel(sourceLabel: String, cardName: String): String {
+    if (sourceLabel.isBlank()) return cardName
+    return if (sourceLabel.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in setOf("jpg", "jpeg", "webp"))
+        sourceLabel.substringBeforeLast('.').ifBlank { cardName } + ".png"
+    else sourceLabel
+}
+
+private suspend fun sha256Of(file: File): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val scope = currentCoroutineContext()
+    file.inputStream().use { input ->
+        val block = ByteArray(64 * 1024)
+        while (true) {
+            scope.ensureActive()
+            val n = input.read(block)
+            if (n < 0) break
+            digest.update(block, 0, n)
+        }
+    }
+    return digest.digest()
+}
 
 internal suspend fun receiveCard(context: Context, source: Uri, directory: File): IncomingCard {
     var label = "공유 파일"
     var cached: File? = null
+    var converted: File? = null
     try {
         require(source.scheme=="content" && !source.authority.isNullOrBlank() && source.authority?.contains('@')==false) { "공유한 파일을 읽을 수 없어요." }
         val provider = context.packageManager.resolveContentProvider(source.authority!!,0)
@@ -138,7 +161,7 @@ internal suspend fun receiveCard(context: Context, source: Uri, directory: File)
         if (context.checkUriPermission(source,android.os.Process.myPid(),android.os.Process.myUid(),
             android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
             throw IllegalArgumentException(if (provider?.packageName == "com.termux" || source.authority == "com.termux.files")
-                TERMUX_CARD_GRANT_HINT else "파일 읽기 권한이 없어요. 원본 PNG를 파일 앱에서 직접 골라 주세요.")
+                TERMUX_CARD_GRANT_HINT else "파일 읽기 권한이 없어요. 원본 카드 파일을 파일 앱에서 직접 골라 주세요.")
         label = runCatching { context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
             if(it.moveToFirst()) cardText(it.getString(0).orEmpty()) else ""
         } }.getOrNull().orEmpty()
@@ -157,22 +180,27 @@ internal suspend fun receiveCard(context: Context, source: Uri, directory: File)
             }
         } } ?: error("공유 파일을 열지 못했어요.")
         if ((label.endsWith(".json",true) || label.endsWith(".charx",true)) &&
-            !file.inputStream().use { it.read() == 0x89 }) {
+            runCatching { detectCardFormat(file) }.exceptionOrNull() is IllegalArgumentException) {
             throw IllegalArgumentException("이 형식은 실리태번 화면의 ‘캐릭터 가져오기’로 넣어 주세요.")
         }
-        val (name,creator) = readPngCard(file)
-        val bounds=BitmapFactory.Options().also { it.inJustDecodeBounds=true; BitmapFactory.decodeFile(file.path,it) }
+        val normalized = normalizeCardImage(file, directory)
+        val png = normalized.file
+        if (png != file) converted = png
+        val (name,creator) = readPngCard(png)
+        val bounds=BitmapFactory.Options().also { it.inJustDecodeBounds=true; BitmapFactory.decodeFile(png.path,it) }
         if(bounds.outWidth<=0 || bounds.outHeight<=0)badImage()
         var sample=1
         while(maxOf(bounds.outWidth,bounds.outHeight).toLong()/sample>288)sample*=2
         require(bounds.outWidth.toLong()*bounds.outHeight<=100_000_000) { "그림 크기가 너무 커서 안전하게 미리 볼 수 없어요." }
-        val preview=BitmapFactory.decodeFile(file.path,BitmapFactory.Options().apply { inSampleSize=sample }) ?: badImage()
-        cached=null
-        return IncomingCard(label,SharedCard(file,if(hasSourceName) label else name,name,creator,
-            digest.digest().joinToString("") { "%02x".format(it) },preview))
+        val hash = if (png == file) digest.digest() else sha256Of(png)
+        val preview=BitmapFactory.decodeFile(png.path,BitmapFactory.Options().apply { inSampleSize=sample }) ?: badImage()
+        val incoming = IncomingCard(label,SharedCard(png, cardImportLabel(if (hasSourceName) label else "", name),name,creator,
+            hash.joinToString("") { "%02x".format(it) },preview,normalized.sourceFormat))
+        if (png == file) cached = null else converted = null
+        return incoming
     } catch(e: kotlinx.coroutines.CancellationException){throw e}
-    catch(e: java.io.EOFException){return IncomingCard(label,error="PNG가 끝까지 저장되지 않았어요. 원본 파일을 다시 골라 주세요.")}
+    catch(e: java.io.EOFException){return IncomingCard(label,error="그림이 끝까지 저장되지 않았어요. 원본 파일을 다시 골라 주세요.")}
     catch(e: SecurityException){return IncomingCard(label,error="공유 앱이 원본을 읽을 권한을 주지 않았어요. 파일 앱에서 직접 골라 주세요.")}
     catch(e: Exception){return IncomingCard(label,error=if(e is IllegalArgumentException) e.message ?: "카드를 확인할 수 없어요." else "파일을 읽을 수 없어요. 원본을 다시 공유해 주세요.")}
-    finally{cached?.delete()}
+    finally{converted?.delete(); cached?.delete()}
 }

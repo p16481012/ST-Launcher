@@ -73,6 +73,21 @@ internal class SharedImportStaging(private val context: Context) {
      * Hash exactly the original bytes being copied, not a subsequent read of shared Download. */
     suspend fun copyLimited(source: Uri, backup: Boolean, maxBytes: Long, digest: java.security.MessageDigest?,
         onProgress: (CopyProgress) -> Unit = {}, measuredSourceBytes: Long? = null): Transfer {
+        require(source.scheme == "content") { "파일 선택 화면에서 가져올 파일을 선택해 주세요." }
+        return copyChecked(source, backup, maxBytes, digest, onProgress, measuredSourceBytes)
+    }
+
+    /** Internally generated card only. Never accept file:// from an Intent or document picker. */
+    suspend fun copyLibraryCard(file: java.io.File, digest: java.security.MessageDigest): Transfer {
+        val base = LibraryCardImport.cacheRoot(context).canonicalFile
+        val local = file.canonicalFile
+        require(local.parentFile?.parentFile == base && local.isFile) { "변환한 카드를 확인하지 못했어요." }
+        return copyChecked(Uri.fromFile(local), false, app.tavernbridge.launcher.share.MAX_CARD_BYTES.toLong(),
+            digest, {}, local.length())
+    }
+
+    private suspend fun copyChecked(source: Uri, backup: Boolean, maxBytes: Long, digest: java.security.MessageDigest?,
+        onProgress: (CopyProgress) -> Unit, measuredSourceBytes: Long?): Transfer {
         var published: Transfer? = null
         try {
             return withContext(Dispatchers.IO) {
@@ -103,7 +118,6 @@ internal class SharedImportStaging(private val context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw IllegalStateException("파일 가져오기는 Android 10 이상에서 지원합니다.")
         }
-        require(source.scheme == "content") { "파일 선택 화면에서 가져올 파일을 선택해 주세요." }
         val resolver = context.contentResolver
         onProgress(CopyProgress(0, -1, "선택한 파일 확인 중"))
         val sourceName = if (measuredSourceBytes != null) "선택한 PNG 카드" else displayName(source, providerCancellation)

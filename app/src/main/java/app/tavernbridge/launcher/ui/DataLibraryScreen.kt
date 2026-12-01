@@ -315,7 +315,7 @@ private enum class CardOrder(val label: String) {
         } else if (!selecting && kind.maxMiB > 0 && !blocked) {
             V2SheetPrimaryButton("가져오기") {
                 filePicker.launch(when(kind) {
-                    LibraryKind.CARDS -> arrayOf("*/*") // Some file providers cannot label a real PNG. Validate its bytes.
+                    LibraryKind.CARDS -> arrayOf("*/*") // Some providers mislabel real card images. Validate their bytes.
                     LibraryKind.BACKGROUNDS -> arrayOf("image/*","application/octet-stream")
                     else -> arrayOf("application/json","text/*","application/octet-stream")
                 })
@@ -513,6 +513,7 @@ private enum class CardOrder(val label: String) {
     }) {
         Text("${kind.label} 가져오기",style = MaterialTheme.typography.titleLarge)
         SettingsCaption("넣을 사용자 · $user\n같은 이름이면 원래 파일을 바꾸지 않고 새 이름으로 넣어요.")
+        if (kind == LibraryKind.CARDS) SettingsCaption("캐릭터 설정이 있는 PNG·JPG·WebP를 넣을 수 있어요. JPG·WebP는 PNG 카드로 저장하고 원본은 바꾸지 않아요.")
         if(reading) SettingsCaption("파일 확인 중 · $fileIndex / ${picked.size}개")
         plans.forEach { p ->
             Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),verticalArrangement = Arrangement.spacedBy(3.dp)) {

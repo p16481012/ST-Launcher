@@ -7,7 +7,6 @@ import android.provider.OpenableColumns
 import android.util.JsonReader
 import android.util.JsonToken
 import app.tavernbridge.launcher.model.operationCheckpoint
-import app.tavernbridge.launcher.share.readPngCard
 import app.tavernbridge.launcher.termux.TermuxCommandResult
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -26,7 +25,7 @@ internal enum class LibraryKind(val wire: String, val label: String, val maxMiB:
     QUICK_REPLIES("quickreplies", "빠른 답장(QR)", 50), HISTORY("history", "휴지통에서 되돌리기")
 }
 internal data class LibraryFilePlan(val uri: Uri, val name: String, val info: String, val rejection: String = "",
-    val cardBytes: Long? = null, val cardHash: String? = null)
+    val card: LibraryCardProof? = null)
 internal data class LibraryWrite(val operation: String, val label: String, val pause: Boolean,
     val message: (TermuxCommandResult) -> String, val execute: suspend () -> TermuxCommandResult)
 
@@ -47,6 +46,7 @@ internal class DataLibraryAccess(private val context: Context, private val getUs
     val chatMoveNotices: LibraryChatMoveNotices = LibraryChatMoveNotices(context),
     private val run: suspend (String, Long) -> TermuxCommandResult) {
     private val staging by lazy { SharedImportStaging(context) }
+    private val cardImport by lazy { LibraryCardImport(context, staging) }
     val artwork by lazy { LibraryArtworkLoader(run) }
     val lastMoved = MutableStateFlow<Pair<String,LibraryGroup>?>(null)
     val pendingUndo = MutableStateFlow<Pair<String,LibraryGroup>?>(null)
@@ -161,17 +161,7 @@ internal class DataLibraryAccess(private val context: Context, private val getUs
         try {
             val max = kind.maxMiB * 1024L * 1024
             if (kind == LibraryKind.CARDS) {
-                // DISPLAY_NAME/MIME/SIZE are hints. The stream may be a valid card even
-                // when a provider strips the extension or caches yesterday's size.
-                val digest=MessageDigest.getInstance("SHA-256")
-                val counted=LimitedInput(java.security.DigestInputStream(checkNotNull(context.contentResolver.openInputStream(uri)) {
-                    "선택한 카드를 읽지 못했어요."
-                },digest),max)
-                val (cardName, _) = counted.use { readPngCard(it,null) }
-                val wanted = name.takeIf { it.length in 1..500 && it.endsWith(".png",true) && !it.contains('\u0000') }
-                    ?: "$cardName.png"
-                return@withContext basic.copy(name=wanted, info="PNG 캐릭터 카드 · $cardName", cardBytes=counted.total,
-                    cardHash=digest.digest().joinToString("") { "%02x".format(it) })
+                return@withContext cardImport.plan(basic)
             }
             val size = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE),null,null,null)?.use {
                 if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1
@@ -245,13 +235,19 @@ internal class DataLibraryAccess(private val context: Context, private val getUs
             for (item in entries) {
                 operationCheckpoint()
                 val digest = MessageDigest.getInstance("SHA-256")
-                val transfer = staging.copyLimited(item.uri,false,kind.maxMiB * 1024L * 1024, digest,
-                    measuredSourceBytes = item.cardBytes)
+                val transfer = if (kind == LibraryKind.CARDS) {
+                    try { cardImport.stage(item, digest) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        failures += "${item.name}: ${e.message.orEmpty().take(150)}"
+                        continue
+                    }
+                } else staging.copyLimited(item.uri, false, kind.maxMiB * 1024L * 1024, digest)
                 var dispatched = false
                 try {
-                    val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (kind == LibraryKind.CARDS && hash != item.cardHash) {
-                        failures += "${item.name}: 확인한 뒤 카드가 바뀌었어요. 원본을 다시 골라 주세요."
+                    val hash = digest.hexDigest()
+                    if (item.card?.format == "PNG" && hash != item.card.hash) {
+                        failures += "${item.name}: $CARD_CHANGED"
                         continue
                     }
                     val args = listOf(libraryEncode(user),kind.wire,transfer.name,libraryEncode(item.name),hash)
@@ -280,11 +276,17 @@ internal class DataLibraryAccess(private val context: Context, private val getUs
             TermuxCommandResult("", "library_notice=" + libraryEncode(text), "", 0, Activity.RESULT_OK, "")
         }
     }
-    private class LimitedInput(stream: InputStream, private val max: Long) : FilterInputStream(stream) {
-        var total = 0L
-            private set
-        private fun checkSize(n: Int) { if (n > 0) { total += n; require(total <= max) { "파일이 허용 용량보다 커요." } } }
-        override fun read(): Int = super.read().also { if (it >= 0) checkSize(1) }
-        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b,off,len).also(::checkSize)
+}
+
+internal class LimitedInput(stream: InputStream, private val max: Long) : FilterInputStream(stream) {
+    var total = 0L
+        private set
+    private fun checkSize(n: Int) {
+        if (n > 0) {
+            total += n
+            require(total <= max) { "파일이 허용 용량보다 커요." }
+        }
     }
+    override fun read(): Int = super.read().also { if (it >= 0) checkSize(1) }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b,off,len).also(::checkSize)
 }
