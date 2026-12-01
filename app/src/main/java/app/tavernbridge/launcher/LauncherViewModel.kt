@@ -1,5 +1,6 @@
 package app.tavernbridge.launcher
 import app.tavernbridge.launcher.model.canReadLiveServerLog
+import app.tavernbridge.launcher.model.forgetGrantedCommandDenial
 import app.tavernbridge.launcher.model.ChatScanPage
 import app.tavernbridge.launcher.model.ChatDamage
 import app.tavernbridge.launcher.model.ChatUndo
@@ -132,6 +133,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+private const val CONFIRMED_COMMAND_DENIAL = "command_denial_confirmed"
+
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LauncherRepository(application)
     private val pcZipScreen = MutableStateFlow<app.tavernbridge.launcher.data.PcZipPreview?>(null)
@@ -148,6 +151,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
     private val operationResultStore = OperationResultStore(application)
     private val guidePreferences = application.getSharedPreferences("setup_navigation", android.content.Context.MODE_PRIVATE)
+    private val initialCommandDenial = guidePreferences.getBoolean(CONFIRMED_COMMAND_DENIAL, false)
     private val diagnosticPreferences = application.getSharedPreferences("diagnostic_attention", android.content.Context.MODE_PRIVATE)
     private val safetyDeleteStore = app.tavernbridge.launcher.data.SafetyDeleteReceiptStore(application)
     private var interruptedSafetyBatch = safetyDeleteStore.read()
@@ -179,8 +183,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             workingStartedAtMillis = System.currentTimeMillis(),
             setupDeferred = guidePreferences.getBoolean("deferred", false),
             acknowledgedDiagnosticKeys = diagnosticPreferences.getStringSet("seen", emptySet()).orEmpty().toSet(),
-            commandPermissionDenied = guidePreferences.getBoolean("command_denial_confirmed", false),
-            commandPermissionNeedsSettings = guidePreferences.getBoolean("command_denial_confirmed", false),
+            commandPermissionDenied = initialCommandDenial,
+            commandPermissionNeedsSettings = initialCommandDenial,
             theme = themePreferences.loadTheme(),
             displayPreferences = themePreferences.loadDisplay(),
             configuredPort = repository.configuredPort(),
@@ -221,6 +225,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val storageSetupCommand: String get() = repository.storageSetupCommand()
 
     init {
+        syncCommandPermissionHint()
         // Never replay deletes. Publish the lower bound before consuming the private count journal.
         if (interruptedSafetyBatch != null && savedOperationResult != null && operationResultStore.saveConfirmed(savedOperationResult))
             safetyDeleteStore.clear()
@@ -3355,8 +3360,14 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         }
     }
 
+    internal fun syncCommandPermissionHint() {
+        mutableState.forgetGrantedCommandDenial(repository::hasRunCommandPermission) {
+            guidePreferences.edit().remove(CONFIRMED_COMMAND_DENIAL).apply()
+        }
+    }
+
     fun onCommandPermissionResult(granted: Boolean, needsSettings: Boolean = false) {
-        guidePreferences.edit().putBoolean("command_denial_confirmed", !granted && needsSettings).apply()
+        guidePreferences.edit().putBoolean(CONFIRMED_COMMAND_DENIAL, !granted && needsSettings).apply()
         mutableState.update { it.copy(commandPermissionDenied = !granted, commandPermissionNeedsSettings = !granted && needsSettings) }
         if (!state.value.hasInstallationHistory) {
             refreshAfterResume()

@@ -3567,17 +3567,43 @@ validate_install_tree() {
     valid_full_installation "$source" || { echo "정상적인 SillyTavern Git 설치(.git, package.json, server.js, start.sh, data)를 찾지 못했습니다." >&2; return 52; }
 }
 
-install_source_snapshot() {
-    # Shared volume timestamps can settle after a copy. Ignore them only
-    # between complete scans, never during a read, and only on the proven volume.
-    local phase shared scope=strict
+install_source_is_shared() {
+    local shared
     shared="$(shared_storage_root)"
-    if [[ -n "$shared" && "$1" == "$shared/"* ]]; then scope=shared; fi
+    [[ -n "$shared" && "$1" == "$shared/"* ]]
+}
+
+install_source_snapshot() {
+    local phase scope=strict
+    if install_source_is_shared "$1"; then
+        scope=shared
+        if [[ "${2:-}" == initial ]]; then scope=shared-initial; fi
+    fi
     phase="$(sed -n 's/^phase=//p' "$PROGRESS_FILE" 2>/dev/null | head -n 1 || true)"
     ST_PROGRESS_FILE="$PROGRESS_FILE" ST_PROGRESS_LOG="$LOG_FILE" ST_PROGRESS_HISTORY="$HISTORY_LOG" \
         ST_PROGRESS_OPERATION="$CURRENT_OPERATION" ST_PROGRESS_PHASE="${phase:-원본 내용 검증}" \
         ST_OPERATION_STARTED_EPOCH="$OPERATION_STARTED_EPOCH" \
         run_cancellable bash "$INSTALL_VALIDATION_HELPER" snapshot "$1" "$scope"
+}
+
+install_drift_pause() {
+    cancellation_checkpoint
+    write_progress 0 "$1" "공유 저장소에서 파일 시각이 달라졌어요. 잠시 뒤 파일 내용·목록·식별자를 처음부터 한 번 더 검사해요."
+    run_cancellable sleep 0.5
+}
+
+# Called only before committing a replacement. A failed scan must not promote
+# newer bytes to a new baseline, even if the size and mtime match.
+confirm_install_snapshot() {
+    local actual status
+    if actual="$(install_source_snapshot "$1")"; then
+        [[ "$2" =~ ^[0-9a-f]{64}$ && "$actual" == "$2" ]] && return 0
+    else
+        status=$?
+        if (( status == 130 )); then return 130; fi
+    fi
+    echo "원본 파일의 내용·목록·식별자가 그대로인지 확인할 수 없어 중단했어요. 원본은 유지했어요." >&2
+    return "$3"
 }
 
 validate_install_runtime() {
@@ -3689,6 +3715,7 @@ inspect_install() {
 
 import_install() {
     local source destination identity snapshot after_snapshot bytes free_bytes work extracted
+    local status shared_copy=0
     local source_mode="${2:-keep}" destination_policy="${3:-empty}"
     [[ "$source_mode" == keep || "$source_mode" == move ]] || { echo "원본 폴더 처리 방식이 올바르지 않습니다." >&2; exit 64; }
     [[ "$destination_policy" == empty || "$destination_policy" == replace ]] || { echo "기존 설치 교체 설정이 올바르지 않습니다." >&2; exit 64; }
@@ -3721,7 +3748,15 @@ import_install() {
     [[ ! -L "$ST_HOME" ]] || exit 51
     identity="$(stat -c '%d:%i' -- "$source")" || exit 50
     write_progress 0 "원본 상태 기록" "원본 파일 내용(SHA256)과 메타데이터를 검사합니다. 파일이 많으면 시간이 걸릴 수 있습니다."
-    snapshot="$(install_source_snapshot "$source")" || exit 53
+    if install_source_is_shared "$source"; then shared_copy=1; fi
+    status=0
+    snapshot="$(install_source_snapshot "$source" initial)" || status=$?
+    if (( status )); then
+        (( status != 130 )) || exit 130
+        (( shared_copy == 1 && status == 79 )) && [[ "$snapshot" =~ ^[0-9a-f]{64}$ ]] || exit 53
+        install_drift_pause "원본 상태 재검사" || exit $?
+        confirm_install_snapshot "$source" "$snapshot" 53 || exit $?
+    fi
     record_processing "원본 파일 상태 기록 완료"
     write_progress 0 "설치 가져오기 공간 계산" "원본 설치의 실제 사용 용량과 남은 공간을 계산하고 있습니다."
     bytes="$(unsigned_decimal "$(run_cancellable du -sk --exclude=node_modules "$source" | awk '{printf "%.0f", $1 * 1024}')")" || exit 54
@@ -3734,13 +3769,31 @@ import_install() {
     extracted="$work/extracted"
     mkdir -p "$extracted" "$work/rollback"
     write_progress 15 "기존 설치 준비" "원본을 유지한 채 설치와 데이터를 임시 위치에 준비합니다. Node 모듈은 기기에 맞게 다시 구성합니다."
-    if ! COPY_PHASE="기존 설치 복사" measured_copy "$source" "$extracted" node_modules; then
-        echo "기존 설치 복사에 실패했습니다. 원본은 변경하지 않았습니다." >&2
-        exit 55
+    status=0
+    ST_INSTALL_SHARED_COPY="$shared_copy" COPY_PHASE="기존 설치 복사" measured_copy "$source" "$extracted" node_modules || status=$?
+    if (( status )); then
+        (( status != 130 )) || exit 130
+        if (( shared_copy == 1 && status == 79 )); then
+            install_drift_pause "복사 중 원본 재검사" || exit $?
+            confirm_install_snapshot "$source" "$snapshot" 55 || exit $?
+            # Only our manager-owned, pre-transaction staging directory is
+            # disposable. Never overlay a retry on a partial copy.
+            [[ "$work" == "$CURRENT_WORK_DIR" && "$extracted" == "$work/extracted" &&
+                -d "$extracted" && ! -L "$extracted" ]] && restore_recovery_work_safe "$work" || exit 55
+            rm -rf -- "$extracted" && mkdir -m 700 -- "$extracted" || exit 55
+            write_progress 0 "기존 설치 복사 재시도" "원본 내용이 같음을 확인했어요. 빈 임시 폴더에 한 번 더 복사해요."
+            status=0
+            ST_INSTALL_SHARED_COPY=0 COPY_PHASE="기존 설치 복사 재시도" measured_copy "$source" "$extracted" node_modules || status=$?
+        fi
+        (( status != 130 )) || exit 130
+        if (( status != 0 )); then
+            echo "기존 설치 복사에 실패했습니다. 원본은 변경하지 않았습니다." >&2
+            exit 55
+        fi
     fi
     write_progress 0 "복사 결과 검사" "복사된 설치 구조와 원본 변경 여부를 검사하고 있습니다."
     validate_install_tree "$extracted" || exit $?
-    after_snapshot="$(install_source_snapshot "$source")" || exit 55
+    after_snapshot="$(install_source_snapshot "$source")" || { status=$?; (( status != 130 )) || exit 130; exit 55; }
     [[ "$snapshot" == "$after_snapshot" && "$(stat -c '%d:%i' -- "$source")" == "$identity" ]] || {
         echo "작업 중 원본 설치가 변경되었습니다. 다른 런처·서버를 종료한 뒤 다시 시도해 주세요. 원본은 유지했습니다." >&2
         exit 55

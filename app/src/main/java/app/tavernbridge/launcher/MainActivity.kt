@@ -66,6 +66,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        // Independent of the delayed connection check: returning from system settings may
+        // have granted RUN_COMMAND even if the launcher never received a permission result.
+        viewModel.syncCommandPermissionHint()
         // Android can still classify this process as background during ViewModel creation and
         // the first resume callback. Wait until the activity window is visibly resumed before
         // asking Termux to start RunCommandService.

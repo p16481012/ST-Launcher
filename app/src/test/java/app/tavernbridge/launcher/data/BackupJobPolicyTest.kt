@@ -45,6 +45,27 @@ class BackupJobPolicyTest {
         assertEquals(setOf(BackupCategory.USER_DATA),next.categories)
         assertFalse(next.includeSecrets)
     }
+    @Test fun backwardClockNeedsPositivePreviousOutcomeAndANewCooldown() {
+        val now = 30L * 86_400_000L
+        val oldWall = now + 100L * 86_400_000L
+        assertTrue(BackupClock.isFuture(oldWall,0L,now))
+        assertTrue(BackupClock.isFuture(0L,oldWall,now))
+        assertFalse(BackupClock.isFuture(now,now,now))
+        val valid = "backup_receipt=${a(1).fileName}|$rev\nsize=512\ncompleted_at=${oldWall/1000}"
+        assertNull(JobPolicy.delivered(valid,now))
+        assertEquals(oldWall,JobPolicy.delivered(valid,now,true)?.atMillis)
+        assertTrue(BackupClock.terminal(valid,now,true))
+        for (result in listOf("", "auto_status=unknown","auto_status=running","auto_status=unavailable",
+            "auto_skip=unconfirmed","auto_status=server\nauto_status=unknown",valid.replace("size=512","size=0"))) {
+            assertFalse(result,BackupClock.terminal(result,now,true))
+        }
+        assertTrue(BackupClock.terminal("auto_skip=server",now,true))
+        assertTrue(BackupClock.terminal("auto_status=failure_58",now,true))
+        // Immediately correcting the wall clock again is not permission for a second dispatch.
+        assertTrue(BackupClock.fenceActive(now + 6L * 86_400_000,oldWall,450_000,400_000,true))
+        assertTrue(BackupClock.fenceActive(oldWall + 6000,oldWall,100,400_000,false))
+        assertFalse(BackupClock.fenceActive(now + BackupClock.COOLDOWN,oldWall,400_000 + BackupClock.COOLDOWN,400_000,true))
+    }
     @Test fun serverSkipNoticeDoesNotCountRepeatedAttemptsInOneDay() {
         val first=AutoResult(1,"server","")
         assertFalse(JobPolicy.repeatedSkips(listOf(first.copy(time=6000),first)))

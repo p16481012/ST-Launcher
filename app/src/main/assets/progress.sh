@@ -180,10 +180,14 @@ function validArgument(value) {
     return typeof value === 'string' && value.length > 0 && path.isAbsolute(value) && !unsafeText.test(value);
 }
 
-function equivalent(planned, current) {
-    return planned.dev === current.dev && planned.ino === current.ino &&
-        planned.mode === current.mode && planned.size === current.size &&
-        planned.mtimeMs === current.mtimeMs && planned.ctimeMs === current.ctimeMs;
+function requireUnchanged(planned, current) {
+    if (planned.dev !== current.dev || planned.ino !== current.ino || planned.mode !== current.mode ||
+        planned.nlink !== current.nlink || planned.size !== current.size) fail('COPY_SOURCE_CHANGED');
+    if (planned.mtimeMs !== current.mtimeMs || planned.ctimeMs !== current.ctimeMs) {
+        // NOT proof of unchanged contents: only the importer's independently
+        // verified full source digest may authorize another copy attempt.
+        fail(process.env.ST_INSTALL_SHARED_COPY === '1' ? 'COPY_SOURCE_TIME_DRIFT' : 'COPY_SOURCE_CHANGED');
+    }
 }
 
 function sourceAccess(action) {
@@ -196,7 +200,7 @@ function sourceAccess(action) {
 
 function verifySource(entry) {
     const current = sourceAccess(() => fs.lstatSync(entry.source));
-    if (!equivalent(entry.stat, current)) fail('COPY_SOURCE_CHANGED');
+    requireUnchanged(entry.stat, current);
 }
 
 function addSafeSize(value) {
@@ -307,7 +311,7 @@ function copyFile(entry, destination, destinationRoot, buffer, hardLinks) {
     let output;
     try {
         input = sourceAccess(() => fs.openSync(entry.source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)));
-        if (!equivalent(entry.stat, fs.fstatSync(input))) fail('COPY_SOURCE_CHANGED');
+        requireUnchanged(entry.stat, fs.fstatSync(input));
         output = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
         let remaining = entry.stat.size;
         while (remaining > 0) {
@@ -326,9 +330,8 @@ function copyFile(entry, destination, destinationRoot, buffer, hardLinks) {
             remaining -= read;
             if (testWait) Atomics.wait(testWait, 0, 0, testDelay);
         }
-        if (fs.readSync(input, buffer, 0, 1, null) !== 0 || !equivalent(entry.stat, fs.fstatSync(input))) {
-            fail('COPY_SOURCE_CHANGED');
-        }
+        if (fs.readSync(input, buffer, 0, 1, null) !== 0) fail('COPY_SOURCE_CHANGED');
+        requireUnchanged(entry.stat, fs.fstatSync(input));
         fs.fchmodSync(output, entry.stat.mode & 0o777);
         fs.futimesSync(output, entry.stat.atimeMs / 1000, entry.stat.mtimeMs / 1000);
     } finally {
@@ -463,7 +466,7 @@ try {
 } catch (error) {
     try { publish(true); } catch (_) { /* Preserve the original failure. */ }
     process.stderr.write(`progress-copy: ${cleanLine(error.code || 'COPY_FAILED')}\n`);
-    process.exitCode = error.code === 'COPY_INVALID_ARGUMENT' ? 64 : 1;
+    process.exitCode = error.code === 'COPY_INVALID_ARGUMENT' ? 64 : error.code === 'COPY_SOURCE_TIME_DRIFT' ? 79 : 1;
 } finally {
     for (const temporary of temporaryFiles) {
         try { fs.unlinkSync(temporary); } catch (_) { /* Caller cleans its staging area. */ }

@@ -88,7 +88,8 @@ function equal(a, b) { return JSON.stringify(metadata(a)) === JSON.stringify(met
 function snapshot() {
     const root = path.resolve(rootArgument), initial = fs.lstatSync(root, { bigint: true });
     const scope = process.argv[4] || 'strict';
-    if (!['strict','shared'].includes(scope)) fail(53, '원본 검증 범위를 확인할 수 없습니다.');
+    if (!['strict','shared','shared-initial'].includes(scope)) fail(53, '원본 검증 범위를 확인할 수 없습니다.');
+    let settledEvidenceNeeded = false;
     if (!initial.isDirectory() || initial.isSymbolicLink() || root === path.parse(root).root) fail(53, '원본 설치 경로가 안전하지 않습니다.');
     const digest = crypto.createHash('sha256'), entries = [], buffer = Buffer.allocUnsafe(262144);
     const started = Math.floor(Date.now() / 1000), phase = clean(process.env.ST_PROGRESS_PHASE || '원본 내용 검증');
@@ -129,7 +130,17 @@ function snapshot() {
         let stat;
         try { stat = fs.lstatSync(entry.absolute, { bigint: true }); }
         catch (_) { fail(53, '원본 검사 중 파일이 사라졌습니다. 원본을 유지합니다.'); }
-        if (!equal(entry.stat, stat)) fail(53, '원본 검사 중 파일 내용이나 메타데이터가 변경되었습니다. 원본을 유지합니다.');
+        if (!equal(entry.stat, stat)) {
+            // check() runs AFTER the bytes have been read between two matching
+            // fstats (or after collecting directory members / the symlink target).
+            // Only this first scan can finish collecting a candidate digest;
+            // it is never a usable snapshot until a fresh, stable pass agrees.
+            const before = metadata(entry.stat), now = metadata(stat);
+            const evidenced = stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
+            if (scope !== 'shared-initial' || !evidenced || !before.slice(0, -2).every((value, i) => value === now[i]))
+                fail(53, '원본 검사 중 파일 내용이나 메타데이터가 변경되었습니다. 원본을 유지합니다.');
+            settledEvidenceNeeded = true;
+        }
         if (entry.names && JSON.stringify(fs.readdirSync(entry.absolute).sort()) !== JSON.stringify(entry.names)) {
             fail(53, '원본 검사 중 폴더 내용이 변경되었습니다. 원본을 유지합니다.');
         }
@@ -141,10 +152,10 @@ function snapshot() {
         entries.push(entry);
         // Compare every entry and every byte between scans. Only the two
         // timestamps are unstable on Android shared storage. Keep identity,
-        // mode, link count, size and type; all intra-scan checks below still
-        // compare both timestamps so a change while hashing aborts the move.
+        // mode, link count, size and type. A timestamp change while actually
+        // reading the first bytes is ambiguous: fail closed rather than retry.
         const fields = metadata(stat);
-        frame([relative, scope === 'shared' ? fields.slice(0, -2) : fields]);
+        frame([relative, scope === 'strict' ? fields : fields.slice(0, -2)]);
         if (stat.isDirectory()) {
             entry.names = fs.readdirSync(absolute).sort(); frame(entry.names);
             publish(relative);
@@ -175,6 +186,7 @@ function snapshot() {
     for (const entry of entries) { check(entry); publish(entry.relative, false, true); }
     publish(lastItem, true, true);
     console.log(digest.digest('hex'));
+    if (settledEvidenceNeeded) fail(79, '공유 저장소에서 읽은 파일의 시각이 변경되어 내용을 다시 대조해야 합니다.');
 }
 try {
     if (action === 'runtime' || action === 'git-runtime') runtime();

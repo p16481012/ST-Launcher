@@ -1,9 +1,23 @@
 package app.tavernbridge.launcher.model
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
 // After=FALSE alone also means that the dialog was dismissed without a choice.
 // An observed TRUE -> FALSE denial is stronger evidence; persist only this UI hint.
 internal fun preferCommandPermissionSettings(granted: Boolean, before: Boolean?, after: Boolean?, confirmedBefore: Boolean): Boolean =
     !granted && after == false && (before == true || confirmedBefore)
+
+/** An Android grant invalidates the old denial hint, but does not prove a working Termux connection. */
+internal fun MutableStateFlow<LauncherUiState>.forgetGrantedCommandDenial(
+    hasAndroidGrant: () -> Boolean,
+    forgetSavedDenial: () -> Unit,
+) {
+    val current = value
+    if ((!current.commandPermissionDenied && !current.commandPermissionNeedsSettings) || !hasAndroidGrant()) return
+    forgetSavedDenial()
+    update { it.copy(commandPermissionDenied = false, commandPermissionNeedsSettings = false) }
+}
 
 /** Verified independently of Android's RUN_COMMAND permission and server network settings. */
 enum class TermuxSetupStatus {

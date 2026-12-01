@@ -67,11 +67,14 @@ internal object BackupJobs {
             val request = requested ?: pending ?: return@withLock null
             val result = repo.automaticReceipt(request.id)
             check(result.isSuccess && !result.stdoutTruncated)
-            val done = JobPolicy.delivered(result.stdout,System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val clockRolledBack = pending?.id == request.id && s.prefs.getString("handoff_id",null) == request.id &&
+                s.prefs.getLong("handoff_at",0L) > now
+            val done = JobPolicy.delivered(result.stdout,now,clockRolledBack)
             if (done != null && pending?.id == request.id) {
                 // First persist the reminder, then acknowledge the pending UUID.
                 // Repeating the former after a process death is idempotent.
-                BackupReminderStore(c).recordSuccessful(request,done.atMillis)
+                BackupReminderStore(c).recordSuccessful(request,minOf(now,done.atMillis),now)
                 s.record(AutoResult(done.atMillis,"ok",done.receipt.first,size=done.size),done.receipt,true,request.id)
                 if (s.lastFailure == null) c.getSystemService(NotificationManager::class.java)?.cancel(2133)
             }
@@ -164,6 +167,18 @@ class AutoBackupWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) {
                 val env = repo.inspect()
                 val checked = BackupJobs.recoverPublished(c,repo)
                 val now = System.currentTimeMillis()
+                val clockChanged = BackupJobState.receiptGate.withLock {
+                    BackupClock.skipIfChanged(c,s,now) { id ->
+                        try {
+                            repo.automaticReceipt(id).takeIf { it.isSuccess && !it.stdoutTruncated }?.stdout
+                        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    }
+                }
+                if (clockChanged) {
+                    if (checked != null && checked.done == null && s.prefs.getString("handoff_id",null) == checked.request.id)
+                        BackupJobs.observe(c,checked.request.id)
+                    return@withTimeoutOrNull true
+                }
                 if (JobPolicy.recentPublication(s.prefs.getLong("last_publication",0L),now)) return@withTimeoutOrNull true
                 if (env.operationActive || env.recoveryPending) { record("busy",""); return@withTimeoutOrNull true }
                 if (checked != null && checked.done == null && s.prefs.getString("handoff_id",null) == checked.request.id) {
@@ -181,9 +196,11 @@ class AutoBackupWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) {
                 }
                 val request = JobPolicy.freshRequest(s.full,ThemePreferences(c).loadDisplay().includeSecretsByDefault)
                 val claimed = BackupJobState.receiptGate.withLock {
-                    if (!s.enabled || !JobPolicy.claimAllowed(s.prefs.getLong("handoff_at",0L),now)) false
+                    if (!s.enabled || s.prefs.contains("pending") || BackupClock.fenceActive(c,s,now) ||
+                        JobPolicy.recentPublication(s.prefs.getLong("last_publication",0L),now) ||
+                        !JobPolicy.claimAllowed(s.prefs.getLong("handoff_at",0L),now)) false
                     else {
-                        check(s.prefs.edit().putString("pending",BackupRequestCodec.encode(request))
+                        check(BackupClock.clearFence(s.prefs.edit()).putString("pending",BackupRequestCodec.encode(request))
                             .putString("handoff_id",request.id).putLong("handoff_at",now).commit())
                         true
                     }

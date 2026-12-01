@@ -26,16 +26,18 @@ internal object JobPolicy {
         return if (BackupRetentionPolicy.validFileName(name) && revision.matches(rev)) name to rev else null
     }
     data class Delivered(val receipt: Pair<String,String>, val atMillis: Long, val size: Long)
-    fun delivered(output: String, now: Long): Delivered? {
+    fun delivered(output: String, now: Long, clockRolledBackSinceClaim: Boolean = false): Delivered? {
         val r = receipt(output) ?: return null
         fun single(key: String) = output.lineSequence().filter { it.startsWith("$key=") }.singleOrNull()?.substringAfter('=')?.toLongOrNull()
-        val sec = single("completed_at")?.takeIf { it in 1..(now / 1000) } ?: return null
+        val sec = single("completed_at")?.takeIf {
+            it in 1..99_999_999_999L && (it <= now / 1000 || clockRolledBackSinceClaim)
+        } ?: return null
         val bytes = single("size")?.takeIf { it > 0 } ?: return null
         return Delivered(r,sec * 1000L,bytes)
     }
     // 7-day work has a 2-day flex. A redelivery in the same window must not
     // duplicate a recent ZIP; an older recovered receipt is not this week's backup.
-    fun recentPublication(at: Long, now: Long) = at > 0 && now >= at && now - at < 5L * 86_400_000
+    fun recentPublication(at: Long, now: Long) = at > 0 && now >= at && now - at < BackupClock.COOLDOWN
     const val HANDOFF_TTL = 5 * 60_000L
     const val OBSERVE_LIMIT = 24 * 3_600_000L
     fun claimAllowed(lastHandoff: Long, now: Long) = lastHandoff <= now && !recentPublication(lastHandoff, now)

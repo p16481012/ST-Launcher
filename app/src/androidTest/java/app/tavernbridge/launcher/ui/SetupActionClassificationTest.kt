@@ -1,9 +1,11 @@
 package app.tavernbridge.launcher.ui
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.tavernbridge.launcher.model.*
 import app.tavernbridge.launcher.ui.theme.SillyTavernLauncherTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -15,10 +17,10 @@ class SetupActionClassificationTest {
     private val opened = mutableListOf<Pair<String, Boolean>>()
 
     @Test fun missingTermuxAndDeniedPermissionOfferActionInsteadOfSilentRetry() {
-        val state = androidx.compose.runtime.mutableStateOf(LauncherUiState(isWorking = false, setupTermuxNotFound = true))
+        val state = MutableStateFlow(LauncherUiState(isWorking = false, setupTermuxNotFound = true))
         val actions = mutableListOf<String>()
         ui.setContent { SillyTavernLauncherTheme(AppTheme.LIGHT, prefs) {
-            SetupScreen(state.value, "", {}, {}, { actions += "request" }, { actions += "settings" }, {}, {}, {},
+            SetupScreen(state.collectAsState().value, "", {}, {}, { actions += "request" }, { actions += "settings" }, {}, {}, {},
                 {}, {}, {}, {}, {}, {}, {}, {}, {})
         } }
         ui.onNodeWithText("이 휴대폰에서 Termux를 찾지 못했어요.", substring = true).assertExists()
@@ -28,7 +30,16 @@ class SetupActionClassificationTest {
         ui.onNodeWithText("권한 허용").assertDoesNotExist()
         ui.onNodeWithText("앱 권한 설정 열기").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("settings"), actions) }
-        ui.runOnIdle { state.value = state.value.copy(commandPermissionNeedsSettings = false) }
+        // Returning from settings with a grant clears the denial; on a later Android
+        // permission reset the guide must offer the system request before app settings.
+        var savedDenial = true
+        ui.runOnIdle {
+            state.forgetGrantedCommandDenial({ true }) { savedDenial = false }
+            state.forgetGrantedCommandDenial({ false }) { throw AssertionError("Unexpected reset") }
+            assertEquals(false, savedDenial)
+        }
+        ui.onNodeWithText("권한 창이 열리지 않으면", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("권한 창 다시 요청").assertDoesNotExist()
         ui.onNodeWithText("권한 허용").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("settings", "request"), actions) }
     }

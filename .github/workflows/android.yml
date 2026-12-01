@@ -10,6 +10,14 @@ permissions:
   contents: read
 
 jobs:
+  install-drift:
+    name: Shared install · timestamp settling and source preservation
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/test-install-shared-drift.sh
+
   review-apk:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/test/additions-together'
     runs-on: ubuntu-latest

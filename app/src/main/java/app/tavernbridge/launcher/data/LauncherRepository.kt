@@ -137,11 +137,13 @@ class LauncherRepository(private val context: Context) {
     suspend fun setTermuxWakeLock(enabled: Boolean): TermuxCommandResult =
         runManager("wake-lock-${if (enabled) "on" else "off"}", timeoutMillis = 30_000)
 
+    fun hasRunCommandPermission(): Boolean = executor.hasRunCommandPermission()
+
     fun baseStatus(): EnvironmentStatus {
         val powerManager = context.getSystemService(PowerManager::class.java)
         return EnvironmentStatus(
             termuxInstalled = executor.isTermuxInstalled(),
-            commandPermissionGranted = executor.hasRunCommandPermission(),
+            commandPermissionGranted = hasRunCommandPermission(),
             termuxBatteryUnrestricted = powerManager?.isIgnoringBatteryOptimizations(TermuxContract.PACKAGE) == true,
             port = configuredPort(),
         )

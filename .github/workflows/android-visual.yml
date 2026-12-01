@@ -111,6 +111,14 @@ jobs:
           adb shell pm grant app.tavernbridge.stlauncher.debug android.permission.POST_NOTIFICATIONS
           adb shell am instrument -w -r -e class app.tavernbridge.launcher.automation.BackupWorkerSmokeTest app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/backup-work.txt
           grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/backup-work.txt
+          # The emulator has its notification grant. Passing by assumption/skip is not proof of delivery.
+          for required in backwardClockKeepsUnresolvedClaimsAndSkipsTheConfirmedResetWindow grantedPhoneReminderPostsOnceAndIsRetractedAfterBackup; do
+            grep -Fq "test=$required" visual-results/backup-work.txt
+          done
+          if grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(3|4)\b' visual-results/backup-work.txt; then
+            echo 'Backup checks were skipped on a prepared emulator' >&2
+            exit 1
+          fi
       - name: Verify suggested filename with a visible landscape keyboard
         if: matrix.form == 'tablet'
         run: |
