@@ -24,10 +24,13 @@ class SetupActionClassificationTest {
         ui.onNodeWithText("이 휴대폰에서 Termux를 찾지 못했어요.", substring = true).assertExists()
         ui.runOnIdle { state.value = state.value.copy(environment = EnvironmentStatus(termuxInstalled = true),
             commandPermissionDenied = true, commandPermissionNeedsSettings = true) }
-        ui.onNodeWithText("Android가 권한 창을 다시 띄우지 않아요.", substring = true).assertExists()
+        ui.onNodeWithText("권한 창이 열리지 않으면", substring = true).assertExists()
         ui.onNodeWithText("권한 허용").assertDoesNotExist()
         ui.onNodeWithText("앱 권한 설정 열기").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("settings"), actions) }
+        ui.runOnIdle { state.value = state.value.copy(commandPermissionNeedsSettings = false) }
+        ui.onNodeWithText("권한 허용").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf("settings", "request"), actions) }
     }
 
     @Test fun previouslyRejectedInstallationPathIsEditable() {

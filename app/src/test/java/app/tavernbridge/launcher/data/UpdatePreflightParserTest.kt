@@ -8,6 +8,16 @@ import org.junit.Test
 
 class UpdatePreflightParserTest {
     @Test
+    fun attributesOnlyTheCurrentLauncherPolicyToTheLauncher() {
+        fun reports(file: String, marker: Int) = UpdatePreflightParser.parse(
+            "dirty_files_b64=${Base64.getEncoder().encodeToString(file.toByteArray())}\nlauncher_pinned_npmrc=$marker"
+        ).launcherPinnedNpmPolicy
+        assertTrue(reports(".npmrc", 1))
+        assertFalse(reports("config.yaml", 1))
+        assertFalse(reports(".npmrc", 0))
+    }
+
+    @Test
     fun parsesSafetyChecksAndRelativeModifiedPaths() {
         val dirty = "config.yaml\npublic/scripts/example.js"
         val output = """

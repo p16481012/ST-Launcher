@@ -146,8 +146,12 @@ private fun notificationSettings(c: Context, channel: String) {
         SettingsDivider()
         SettingsRow("백업 범위",value=if (s.full) "전체 백업" else "사용자 데이터만",onClick={page="scope"})
         SettingsDivider()
-        SettingsRow("마지막 자동 백업",value=history.firstOrNull()?.label ?: "없음",
-            caption=history.firstOrNull()?.let { date(it.time) }.orEmpty(),onClick=if (history.isEmpty()) null else ({page="history"}))
+        val waiting = BackupRequestCodec.decode(s.prefs.getString("pending",null))?.id
+        val awaitingReceipt = waiting != null && waiting == s.prefs.getString("handoff_id",null) &&
+            waiting != s.prefs.getString("deferred_observation",null)
+        SettingsRow("마지막 자동 백업",value=if (awaitingReceipt) "저장 결과 확인 중" else history.firstOrNull()?.label ?: "없음",
+            caption=if (awaitingReceipt) "실제 ZIP이 확인되면 성공으로 표시해요." else history.firstOrNull()?.let { date(it.time) }.orEmpty(),
+            onClick=if (history.isEmpty()) null else ({page="history"}))
     }
     SettingsCaption("서버가 켜져 있으면 끄지 않고 건너뛰어요. 기기에 따라 며칠 늦어질 수 있어요. 이미 시작된 백업은 충전을 해제해도 마무리될 수 있어요.")
     when(page) {
@@ -173,7 +177,7 @@ private fun notificationSettings(c: Context, channel: String) {
         }
         "history" -> AutoResultSheet(history,{page=""})
         "permission" -> V2AlertDialog(onDismissRequest={page=""},title={Text("자동 백업이 실패하면 알려 드릴까요?")},
-            text={Text("실패했을 때만 휴대폰 알림을 보내요. 받지 않아도 자동 백업은 켜져 있어요.")},
+            text={Text("결과 알림은 실패했을 때만 보내요. 작업 중에는 진행률이 표시될 수 있어요. 알림을 받지 않아도 자동 백업은 켜져 있어요.")},
             confirmButton={V2DialogAction(onClick={page="";ask()}) { Text("알림 받기") }},
             dismissButton={V2DialogAction(tone=V2DialogTone.Quiet,onClick={page=""}) { Text("받지 않기") }})
     }

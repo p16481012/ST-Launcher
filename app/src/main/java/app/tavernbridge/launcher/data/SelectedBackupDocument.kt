@@ -8,12 +8,12 @@ internal class SelectedBackupWriteException(cause: Exception) :
 
 /** SAF's zero-byte metadata does NOT prove ownership. Never unlink a picker-returned document. */
 internal inline fun <T> writeSelectedBackupDocument(
-    size: () -> Long,
+    isEmpty: () -> Boolean,
     checkpoint: () -> Unit,
     write: () -> T,
 ): T {
     checkpoint()
-    if (size() != 0L) throw BackupTransferPreflightException("비어 있는 새 파일인지 확인할 수 없어요. 다른 이름이나 저장 위치를 선택해 주세요.")
+    if (!isEmpty()) throw BackupTransferPreflightException("비어 있는 새 파일인지 확인할 수 없어요. 다른 이름이나 저장 위치를 선택해 주세요.")
     checkpoint()
     return try { write() }
     catch (cancelled: CancellationException) { throw cancelled }

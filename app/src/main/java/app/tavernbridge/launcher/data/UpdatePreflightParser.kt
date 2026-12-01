@@ -38,6 +38,7 @@ object UpdatePreflightParser {
             changes = changes.orEmpty(),
             changesAvailable = changes != null,
             changesTruncated = changes != null && enabled("changelog_truncated"),
+            launcherPinnedNpmPolicy = enabled("launcher_pinned_npmrc") && ".npmrc" in dirtyFiles,
         )
     }
 

@@ -54,6 +54,7 @@ internal fun EncryptedBackupDialog(transfer: EncryptedBackupState, state: Launch
     var again by remember(transfer.id) { mutableStateOf("") }
     val export = transfer.mode == EncryptedBackupMode.EXPORT
     val entering = transfer.phase == EncryptedBackupPhase.PASSWORD
+    val inspectingSource = transfer.phase == EncryptedBackupPhase.CHECK_SOURCE
     val restoring = transfer.phase == EncryptedBackupPhase.RESTORE_CONFIRM
     val canSubmit = entering && password.isNotEmpty() && (!export || (password.length >= 12 && password == again && password.any { !it.isWhitespace() }))
     val checking = transfer.phase == EncryptedBackupPhase.CHECK_RESTORE
@@ -62,9 +63,11 @@ internal fun EncryptedBackupDialog(transfer: EncryptedBackupState, state: Launch
     val close = { password = ""; again = ""; cancel() }
     V2AlertDialog(onDismissRequest = close,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(when { entering -> "백업 암호"; restoring || checking -> "인증 완료 · ZIP 전달 확인"; else -> "백업 처리 실패" }) },
+        title = { Text(when { inspectingSource -> "원본 ZIP 확인"; entering -> "백업 암호"; restoring || checking -> "인증 완료 · ZIP 전달 확인"; else -> "백업 처리 실패" }) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (entering) {
+            if (inspectingSource) {
+                Text("원본 ZIP을 열어 크기를 확인하고 있어요. 파일 앱이 크기를 알려주지 않으면 끝까지 읽어요. 저장 파일은 아직 만들지 않아요.")
+            } else if (entering) {
                 Text(if(export) "12자 이상 암호를 설정하세요. 암호는 저장하지 않으며 분실하면 복구할 수 없습니다." else "백업을 만들 때 사용한 암호를 입력하세요. 전체 인증을 통과하기 전에는 복원하지 않습니다.")
                 OutlinedTextField(password, { if(it.length <= 1024) password = it }, label={Text("암호")}, singleLine=true,
                     visualTransformation=PasswordVisualTransformation(), keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password), modifier=Modifier.fillMaxWidth())
@@ -83,6 +86,7 @@ internal fun EncryptedBackupDialog(transfer: EncryptedBackupState, state: Launch
         } },
         confirmButton = {
             when {
+                inspectingSource -> V2DialogAction(onClick = close) { Text("확인 중단") }
                 canSubmit -> V2DialogAction(onClick = { val secret=password.toCharArray();password="";again="";submit(secret) }) { Text(if(export) "저장 위치 선택" else "복호화·인증") }
                 restoring || checking -> V2DialogAction(enabled = !checking && !state.isWorking,
                     tone = if (review) V2DialogTone.Primary else V2DialogTone.Danger,

@@ -82,6 +82,9 @@ jobs:
           mkdir -p visual-results
           adb shell am instrument -w -r -e package app.tavernbridge.launcher.ui app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/instrumentation.txt
           grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/instrumentation.txt
+          for required in unindexedPipeIsMeasuredBeforePickerAndEncryptsWithoutChangingOriginal createConflictNamesTheExistingTypeAndOffersANewNameBeforeSubmitting; do
+            grep -Fq "test=$required" visual-results/instrumentation.txt
+          done
           for required in realSendWithMatchingReadGrantShowsOriginalCardWithoutWritingItToTermux safetyWorkOpenedFromBackupsReturnsToTheBackupScreenWithoutCrashing safetyWorkOpenedFromSettingsShowsBackupsWithoutCrashing nextIdleSessionRemovesOnlyTheConfirmedAbandonedPreview restoreLabelTogglesItsCheckboxWithoutAllowingMissingProfiles; do
             grep -Fq "test=$required" visual-results/instrumentation.txt
           done
@@ -105,6 +108,12 @@ jobs:
           adb shell pm grant app.tavernbridge.stlauncher.debug android.permission.POST_NOTIFICATIONS
           adb shell am instrument -w -r -e class app.tavernbridge.launcher.automation.BackupWorkerSmokeTest app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/backup-work.txt
           grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/backup-work.txt
+      - name: Verify suggested filename with a visible landscape keyboard
+        if: matrix.form == 'tablet'
+        run: |
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell am instrument -w -r -e requireEntryNameIme 1 -e class 'app.tavernbridge.launcher.ui.FileLogPrototypeTest#createConflictNamesTheExistingTypeAndOffersANewNameBeforeSubmitting' app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/landscape-keyboard.txt
+          grep -Eq '^OK \(1 tests?\)' visual-results/landscape-keyboard.txt
       - name: Collect screenshots
         if: always()
         run: |

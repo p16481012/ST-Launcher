@@ -79,7 +79,10 @@ class LauncherRepository(private val context: Context) {
     internal val dataLibrary by lazy { DataLibraryAccess(context, ::cardUsers) { args, timeout -> runManager(args, timeout) } }
     private val backupRequestStore = BackupRequestStore(context)
     @Volatile private var localOperationProgress: WorkProgress? = null
-    @Volatile private var termuxSetup = TermuxSetupState()
+    private val setupUpdates = kotlinx.coroutines.flow.MutableStateFlow(TermuxSetupState())
+    private var termuxSetup: TermuxSetupState
+        get() = setupUpdates.value
+        set(value) { setupUpdates.value = value }
     @Volatile internal var inspectedAtElapsed: Long? = null
         private set
     private val managerDeploymentLock = Mutex()
@@ -343,12 +346,17 @@ class LauncherRepository(private val context: Context) {
         )
     }
 
-    internal suspend fun automaticBackup(request: BackupRequest): TermuxCommandResult {
+    /** The short Android worker has already inspected/deployed the manager. The
+     * Termux session owns the long job. Returning here is NOT a successful ZIP. */
+    internal suspend fun dispatchAutomaticBackup(request: BackupRequest, deadlineSeconds: Long) {
         require(BackupRequestCodec.decode(BackupRequestCodec.encode(request)) == request && request.parentOperation.isEmpty())
+        require(deadlineSeconds > 0)
+        requireManagerAccess("backup-auto-job")
         val kinds = request.categories.joinToString(",") { it.key }
         val folders = request.customFolders.joinToString(",")
-        return runManager("backup-auto ${shellQuote(kinds)} ${if (request.includeSecrets) 1 else 0} ${shellQuote(folders)}",
-            timeoutMillis = 6 * 60 * 60_000L, backupRequestId = request.id)
+        val command = "ST_PORT=${configuredPort()} ST_LAUNCHER_VERSION=${shellQuote(BuildConfig.VERSION_NAME)} ST_BACKUP_REQUEST_ID=${shellQuote(request.id)} " +
+            "${shellQuote(TermuxContract.MANAGER_PATH)} backup-auto-job $deadlineSeconds ${shellQuote(kinds)} ${if (request.includeSecrets) 1 else 0} ${shellQuote(folders)}"
+        executor.executeLongRunningBash(checkedTermuxCommand(command), "자동 백업", "선택한 범위의 ZIP을 만들어요.")
     }
 
     internal suspend fun automaticReceipt(id: String): TermuxCommandResult {
@@ -1502,12 +1510,21 @@ class LauncherRepository(private val context: Context) {
 
     private fun ensureTermuxSetup() = requireVerifiedTermuxSetup()
 
-    private fun requireManagerAccess(arguments: String) {
-        val blocked = TermuxCommandAccess.blockedState(
-            arguments, termuxSetup, executor.isTermuxInstalled(), executor.hasRunCommandPermission(),
-        ) ?: return
-        termuxSetup = blocked
-        throw IllegalStateException("[TERMUX_SETUP_REQUIRED]\n" + blocked.detail.ifBlank { "Termux 연결을 먼저 확인해 주세요." })
+    private suspend fun requireManagerAccess(arguments: String) {
+        // Wait for the existing doctor (never launch a new one), then recheck Android privileges
+        // and the live result. Loss of permission or absence must never be treated as ready.
+        while (true) {
+            val installed = executor.isTermuxInstalled()
+            val granted = executor.hasRunCommandPermission()
+            val blocked = TermuxCommandAccess.blockedState(arguments, termuxSetup, installed, granted) ?: return
+            if (!installed || !granted) termuxSetup = blocked
+            else if (TermuxCommandAccess.waitsForInventory(arguments, blocked)) {
+                TermuxCommandAccess.awaitInventoryCheck(arguments, setupUpdates)
+                continue
+            }
+            // Never replace a newer verified result with a stale blocked snapshot.
+            throw IllegalStateException("[TERMUX_SETUP_REQUIRED]\n" + blocked.detail.ifBlank { "Termux 연결을 먼저 확인해 주세요." })
+        }
     }
 
     private fun recordEnvironmentCheckFailure(error: Exception) {

@@ -34,6 +34,7 @@ import app.tavernbridge.launcher.data.ThemePreferences
 import app.tavernbridge.launcher.ui.*
 import app.tavernbridge.launcher.ui.theme.SillyTavernLauncherTheme
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 class ShareImportActivity : ComponentActivity() {
     private val model by viewModels<ShareImportModel>()
@@ -46,6 +47,7 @@ class ShareImportActivity : ComponentActivity() {
         setContent {
             SillyTavernLauncherTheme(prefs.loadTheme(), prefs.loadDisplay()) {
                 val state = model.state
+                val scope = rememberCoroutineScope()
                 var pickingFor by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(-1) }
                 val original = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
                     model.receivePicked(uris, pickingFor); pickingFor = -1
@@ -58,7 +60,7 @@ class ShareImportActivity : ComponentActivity() {
                 ShareImportScreen(state, close, model::select, model::skipCard, model::save, model::prepare,
                     { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
                       finish() },
-                    { if (!model.openTavern()) toast("브라우저를 열지 못했어요.") },
+                    { scope.launch { model.openTavern { !isFinishing && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) } } },
                     { pickingFor = model.currentRequest
                       try { original.launch(arrayOf("*/*")) }
                       catch (_: android.content.ActivityNotFoundException) { pickingFor = -1; toast("파일 선택 화면을 열 수 없어요.") } })
@@ -111,7 +113,8 @@ internal fun ShareImportScreen(state: CardScreenState, close: () -> Unit, select
                     }
                     if (saved.isNotEmpty() && state.serverRunning) SettingsGroup {
                         SettingsRow("실리태번에서 대화 열기", caption = "브라우저가 열려요. 캐릭터 목록을 새로고침하면 보여요.", onClick = browser)
-                    } else if (saved.isNotEmpty()) SettingsCaption("서버를 켜면 바로 보여요.")
+                    } else if (saved.isNotEmpty() && state.detail.isBlank()) SettingsCaption("서버를 켜면 바로 보여요.")
+                    if (state.detail.isNotBlank()) SettingsCaption(state.detail)
                 }
                 else -> {
                     state.incoming.forEach { incoming ->

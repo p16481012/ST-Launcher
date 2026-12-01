@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -49,7 +48,13 @@ internal object BackupJobs {
         channels(c)
         if (!allowed(c,channel)) return false
         val nm = c.getSystemService(NotificationManager::class.java) ?: return false
-        return runCatching { nm.notify(id,builder(c,channel,title,body).build()) }.isSuccess
+        return runCatching {
+            val b = builder(c,channel,title,body)
+            // Android may delay the next status check. A stale progress sample
+            // must not leave an apparently running job on the phone indefinitely.
+            if (channel == AUTO) b.setTimeoutAfter(15 * 60_000L)
+            nm.notify(id,b.build())
+        }.isSuccess
     }
     data class Checked(val request: BackupRequest, val done: JobPolicy.Delivered?, val status: String)
 
@@ -67,7 +72,7 @@ internal object BackupJobs {
                 // First persist the reminder, then acknowledge the pending UUID.
                 // Repeating the former after a process death is idempotent.
                 BackupReminderStore(c).recordSuccessful(request,done.atMillis)
-                s.record(AutoResult(done.atMillis,"ok",done.receipt.first,size=done.size),done.receipt,true)
+                s.record(AutoResult(done.atMillis,"ok",done.receipt.first,size=done.size),done.receipt,true,request.id)
                 if (s.lastFailure == null) c.getSystemService(NotificationManager::class.java)?.cancel(2133)
             }
             val status = result.stdout.lineSequence().firstOrNull { it.startsWith("auto_status=") || it.startsWith("auto_skip=") }
@@ -78,6 +83,11 @@ internal object BackupJobs {
     fun reconcile(c: Context, update: Boolean = false) {
         val wm = WorkManager.getInstance(c)
         val store = BackupJobState(c)
+        // A process can die after writing the claim but before enqueuing its observer.
+        // Resume receipt checks only; never dispatch from app startup or the observer.
+        BackupRequestCodec.decode(store.prefs.getString("pending",null))?.let {
+            if (store.prefs.getString("handoff_id",null) == it.id) observe(c,it.id)
+        }
         if (store.enabled) {
             val request = PeriodicWorkRequestBuilder<AutoBackupWorker>(7,TimeUnit.DAYS,2,TimeUnit.DAYS)
                 .setConstraints(Constraints.Builder().setRequiresCharging(true).setRequiresDeviceIdle(true).setRequiresStorageNotLow(true).build()).build()
@@ -91,6 +101,18 @@ internal object BackupJobs {
             c.getSystemService(NotificationManager::class.java)?.cancel(REMINDER_ID)
             store.prefs.edit().remove("due_token").apply()
         }
+    }
+
+    fun observe(c: Context, id: String): Operation {
+        val task = OneTimeWorkRequestBuilder<AutoBackupReceiptWorker>()
+            .setInputData(workDataOf("id" to id)).setInitialDelay(1,TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.LINEAR,2,TimeUnit.MINUTES).build()
+        return WorkManager.getInstance(c).enqueueUniqueWork("auto-result-$id",ExistingWorkPolicy.KEEP,task)
+    }
+
+    fun record(c: Context, s: BackupJobState, kind: String, detail: String, code: String = "", clear: Boolean = false) {
+        s.record(AutoResult(System.currentTimeMillis(),kind,detail,code),clearPending=clear)
+        if (kind=="failed" && s.failNotice) notify(c,2133,FAILURE,"자동 백업을 하지 못했어요",JobPolicy.failureNotice(detail))
     }
 }
 
@@ -120,9 +142,13 @@ class AutoBackupWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) {
         val s = BackupJobState(c)
         if (!s.enabled) return@withContext Result.success()
         val repo = LauncherRepository(c)
-        fun record(kind: String, detail: String, code: String = "", clear: Boolean = false) {
-            s.record(AutoResult(System.currentTimeMillis(),kind,detail,code),clearPending=clear)
-            if (kind == "failed" && s.failNotice) BackupJobs.notify(c,2133,BackupJobs.FAILURE,"자동 백업을 하지 못했어요","$detail. 눌러서 확인해 주세요.")
+        fun record(kind: String, detail: String, code: String = "") = BackupJobs.record(c,s,kind,detail,code)
+        var mine: BackupRequest? = null
+        var attempted = false
+        suspend fun failBeforeStart(code: String) = BackupJobState.receiptGate.withLock {
+            val owner = mine?.id
+            val current = BackupRequestCodec.decode(s.prefs.getString("pending",null))?.id
+            if (owner == null || owner == current) BackupJobs.record(c,s,"failed",JobPolicy.failureDetail(code),code,clear=owner!=null)
         }
         try {
             val base = repo.baseStatus()
@@ -132,76 +158,64 @@ class AutoBackupWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) {
             if (base.termuxBatteryUnrestricted != true) {
                 record("not_ready","Termux 배터리 제한","BATTERY"); return@withContext Result.success()
             }
-            setForeground(getForegroundInfo())
-            val env = repo.inspect()
-            val checked = BackupJobs.recoverPublished(c,repo)
-            val now = System.currentTimeMillis()
-            if (checked?.done != null && JobPolicy.recentPublication(checked.done.atMillis,now) ||
-                checked == null && JobPolicy.recentPublication(s.prefs.getLong("last_publication",0L),now)) return@withContext Result.success()
-            if (env.operationActive || env.recoveryPending) { record("busy",""); return@withContext Result.success() }
-            if (checked?.status == "unconfirmed" || checked != null && checked.done == null && checked.status.isEmpty()) {
-                record("failed","이전 백업의 저장 결과를 확인하지 못했어요. Download 폴더를 확인해 주세요.","AUTO_UNCONFIRMED",true)
-                return@withContext Result.success()
-            }
-            if (env.processRunning || env.serverReachable) { record("server",""); return@withContext Result.success() }
-            if (checked?.status == "unavailable" || !env.sillyTavernInstalled || !repo.backupStorageReady()) {
-                record("not_ready","백업 저장공간이나 설치 상태 확인 필요"); return@withContext Result.success()
-            }
-            if (!s.enabled) return@withContext Result.success()
-            // "unknown" carries no publication or permission to redispatch an old secret-bearing
-            // request. Always read today's scope and privacy preference for a new publication.
-            val request = JobPolicy.freshRequest(s.full, ThemePreferences(c).loadDisplay().includeSecretsByDefault)
-            BackupJobState.receiptGate.withLock { check(s.prefs.edit().putString("pending",BackupRequestCodec.encode(request)).commit()) }
-            val result = coroutineScope {
-                val poll = launch { while (isActive) {
-                    delay(12_000)
-                    val p = try { repo.readProgress(true) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                    if (p?.backupRequestId == request.id) p.measuredPercent?.let { setForeground(progress(it)) }
-                } }
-                try { repo.automaticBackup(request) } finally { poll.cancel() }
-            }
-            when {
-                result.exitCode == 11 -> record("busy","", clear=true)
-                result.stdout.lineSequence().any { it == "auto_skip=server" } -> record("server","",clear=true)
-                !result.isSuccess -> {
-                    val code = result.stableErrorCode
-                    val detail = if ("SPACE" in code || result.readableError().contains("No space",true)) "저장 공간 부족"
-                        else result.readableError().lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() && !it.startsWith("[") }?.take(180) ?: "Termux 작업 실패"
-                    record("failed",app.tavernbridge.launcher.security.redactSensitiveText(detail),code,clear=result.exitCode > 0)
+            // No launcher FGS (including for progress). All potentially long compression
+            // belongs to the official Termux RUN_COMMAND session, never to this worker.
+            val finished = withTimeoutOrNull(150_000) {
+                val env = repo.inspect()
+                val checked = BackupJobs.recoverPublished(c,repo)
+                val now = System.currentTimeMillis()
+                if (JobPolicy.recentPublication(s.prefs.getLong("last_publication",0L),now)) return@withTimeoutOrNull true
+                if (env.operationActive || env.recoveryPending) { record("busy",""); return@withTimeoutOrNull true }
+                if (checked != null && checked.done == null && s.prefs.getString("handoff_id",null) == checked.request.id) {
+                    BackupJobs.observe(c,checked.request.id)
+                    // Reconcile this claim first. A late result may have published a ZIP.
+                    return@withTimeoutOrNull true
                 }
-                else -> {
-                    val published = BackupJobs.recoverPublished(c,repo,request)
-                    val done = published?.done
-                    if (done == null) record("failed","ZIP 저장 결과를 확인하지 못했어요. Download 폴더를 확인해 주세요.","AUTO_UNCONFIRMED",
-                        clear=published?.status != "unavailable")
+                if (checked?.status == "unconfirmed" || checked != null && checked.done == null && checked.status.isEmpty()) {
+                    BackupJobs.record(c,s,"failed",JobPolicy.failureDetail("AUTO_UNCONFIRMED"),"AUTO_UNCONFIRMED",true)
+                    return@withTimeoutOrNull true
+                }
+                if (env.processRunning || env.serverReachable) { record("server",""); return@withTimeoutOrNull true }
+                if (checked?.status == "unavailable" || !env.sillyTavernInstalled || !repo.backupStorageReady()) {
+                    record("not_ready","백업 저장공간이나 설치 상태 확인 필요"); return@withTimeoutOrNull true
+                }
+                val request = JobPolicy.freshRequest(s.full,ThemePreferences(c).loadDisplay().includeSecretsByDefault)
+                val claimed = BackupJobState.receiptGate.withLock {
+                    if (!s.enabled || !JobPolicy.claimAllowed(s.prefs.getLong("handoff_at",0L),now)) false
                     else {
-                        try { prune(repo,s,c,done.receipt) } catch (e: CancellationException) { throw e } catch (_: Exception) { Log.w("AutoBackup","Skipped retention; backup saved") }
+                        check(s.prefs.edit().putString("pending",BackupRequestCodec.encode(request))
+                            .putString("handoff_id",request.id).putLong("handoff_at",now).commit())
+                        true
                     }
                 }
+                if (claimed) {
+                    mine = request
+                    // Persist the read-only successor before we hand off. An accepted
+                    // startService is not proof that a single byte has been archived.
+                    JobPolicy.handoff(observe={ BackupJobs.observe(c,request.id).result.get(15,TimeUnit.SECONDS) },
+                        enabled={ s.enabled },abandon={
+                        BackupJobState.receiptGate.withLock {
+                            if (BackupRequestCodec.decode(s.prefs.getString("pending",null))?.id == request.id)
+                                check(s.prefs.edit().remove("pending").remove("handoff_at").remove("handoff_id").commit())
+                        }
+                    },dispatch={ attempted = true; repo.dispatchAutomaticBackup(request,(now + JobPolicy.HANDOFF_TTL)/1000L) })
+                }
+                true
             }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) {
-            record("failed","Termux 응답이나 백그라운드 실행 권한을 확인해 주세요.","AUTO_NO_RESPONSE")
+            if (finished == null && !attempted) failBeforeStart("AUTO_NOT_STARTED")
+        } catch (e: CancellationException) { throw e } catch (error: Exception) {
+            val code = when {
+                JobPolicy.backgroundDenied(error) -> "AUTO_BACKGROUND_DENIED"
+                !attempted -> "AUTO_NOT_STARTED"
+                else -> "AUTO_UNCONFIRMED"
+            }
+            // startService denial is synchronous: no command was accepted. Otherwise
+            // leave the UUID to its observer; never redispatch to guess the outcome.
+            if (!attempted || code == "AUTO_BACKGROUND_DENIED") {
+                failBeforeStart(code)
+            } else Log.w("AutoBackup","Scheduled check of an unconfirmed handoff")
         }
         Result.success()
     }
-    private suspend fun prune(repo: LauncherRepository, s: BackupJobState, c: Context, newest: Pair<String,String>) {
-        val archives = repo.listBackups()
-        val notes = BackupMetadataStore(c,"termux:~/storage/downloads")
-        BackupJobState.annotationGate.withLock {
-            if (!s.enabled || archives.none { it.fileName == newest.first && it.revision == newest.second }) return
-            val victims = JobPolicy.prune(archives,s.receipts(),notes.loadAll(archives.map { it.fileName }),s.keep)
-            if (victims.isNotEmpty() && victims.size <= 200 && victims.none { it.fileName == newest.first } && repo.deleteBackupsChecked(victims,newest).isSuccess) {
-                val ed = s.prefs.edit()
-                victims.forEach { ed.remove("auto:" + it.fileName) }
-                ed.apply()
-            }
-        }
-    }
-    private fun progress(percent: Int?): ForegroundInfo {
-        val n = BackupJobs.builder(applicationContext,BackupJobs.AUTO,"자동 백업 중",percent?.let { "$it%" } ?: "선택한 파일을 확인하고 있어요.")
-            .setProgress(100,percent ?: 0,percent == null).setOngoing(true).setAutoCancel(false).build()
-        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(2132,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else ForegroundInfo(2132,n)
-    }
-    override suspend fun getForegroundInfo() = progress(null)
 }
 

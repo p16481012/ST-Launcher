@@ -1,11 +1,11 @@
 package app.tavernbridge.launcher.data
 
 import android.content.Context
+import android.content.ContentResolver
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.StatFs
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.*
 import java.io.*
@@ -13,9 +13,8 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 /** Only the decrypt staging directory is owned here. Never removes a user-selected input. */
-internal class EncryptedBackupFiles(context: Context) {
+internal class EncryptedBackupFiles(context: Context, private val resolver: ContentResolver = context.contentResolver) {
     private val context = context.applicationContext
-    private val resolver = context.contentResolver
     private val directory = File(context.cacheDir, "encrypted-restore")
     companion object { private val activeFiles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
     init {
@@ -37,11 +36,22 @@ internal class EncryptedBackupFiles(context: Context) {
         if (!condition) throw BackupTransferPreflightException(message)
     }
 
-    private fun size(uri: Uri, signal: CancellationSignal): Long = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, signal)?.use {
-        if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
-    } ?: -1L
+    /** Check before ACTION_CREATE_DOCUMENT, so an unreadable original cannot create an empty output. */
+    suspend fun inspectSource(source: Uri): Long = withSourceAccess { signal, reading ->
+        preflight(source.scheme == "content", "파일 앱에서 원본 ZIP을 선택해 주세요.")
+        val coroutine = currentCoroutineContext()
+        resolver.openAssetFileDescriptor(source, "r", signal)?.use { descriptor ->
+            descriptor.createInputStream().use { input ->
+                reading.set(input)
+                val length = descriptor.length
+                if (length >= 0) BackupTransferLimits.checkEncryptedSize(length)
+                BackupTransferPolicy.measureOpenedZip(length, input, BackupTransferLimits.MAX_BYTES,
+                    allowSpanned = true, checkpoint = coroutine::ensureActive)
+            }
+        } ?: throw BackupTransferPreflightException("원본 ZIP을 열지 못했어요. 파일 앱에서 다시 선택해 주세요.")
+    }
 
-    suspend fun encrypt(source: Uri, target: Uri, password: CharArray, progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
+    suspend fun encrypt(source: Uri, target: Uri, password: CharArray, bytes: Long, progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
         val signal = CancellationSignal()
         val reading = AtomicReference<InputStream?>(null)
         val writing = AtomicReference<OutputStream?>(null)
@@ -51,22 +61,15 @@ internal class EncryptedBackupFiles(context: Context) {
         try {
             preflight(source.scheme == "content" && target.scheme == "content" && source != target && DocumentsContract.isDocumentUri(context, target), "새 저장 파일을 선택해 주세요.")
             preflight(!(source.authority == target.authority && runCatching { DocumentsContract.getDocumentId(source) == DocumentsContract.getDocumentId(target) }.getOrDefault(false)), "원본에는 덮어쓰지 않습니다. 다른 새 파일을 선택해 주세요.")
-            val bytes = size(source, signal)
-            preflight(bytes >= 4, "원본 ZIP 크기를 확인할 수 없습니다. 기기에 저장된 ZIP을 선택해 주세요.")
             BackupTransferLimits.checkEncryptedSize(bytes)
             val coroutine = currentCoroutineContext()
             resolver.openAssetFileDescriptor(source, "r", signal)?.use { descriptor ->
+                val length = descriptor.length
+                preflight(length < 0 || length == bytes, "선택한 뒤 원본 ZIP의 크기가 바뀌었어요. 다시 선택해 주세요.")
                 PushbackInputStream(descriptor.createInputStream(), 4).use { input ->
                     reading.set(input)
-                    val signature = ByteArray(4)
-                    var offset = 0
-                    while (offset < 4) { val n = input.read(signature, offset, 4 - offset); require(n > 0) { "ZIP을 읽지 못했습니다." }; offset += n }
-                    preflight(signature[0] == 80.toByte() && signature[1] == 75.toByte() &&
-                        ((signature[2] == 3.toByte() && signature[3] == 4.toByte()) ||
-                         (signature[2] == 5.toByte() && signature[3] == 6.toByte()) ||
-                         (signature[2] == 7.toByte() && signature[3] == 8.toByte())), "ZIP 백업을 선택해 주세요.")
-                    input.unread(signature)
-                    writeSelectedBackupDocument({ size(target, signal) }, { coroutine.ensureActive() }) {
+                    input.unread(BackupTransferPolicy.readZipPrefix(input, true, coroutine::ensureActive))
+                    writeSelectedBackupDocument({ resolver.isEmptyPickedDocument(target) }, coroutine::ensureActive) {
                         resolver.openAssetFileDescriptor(target, "w", signal)?.use { destination ->
                             destination.createOutputStream().use { output ->
                                 writing.set(output)

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -656,18 +658,40 @@ private fun EntryNameDialog(title: String, initial: String, entries: List<Tavern
     val siblings = remember(entries) { entries.associateBy { it.name } }
     val collision = siblings[name]?.takeUnless { name == initial }
     val alternate = remember(name, siblings, directory) { if (collision == null) null else availableTavernName(name, siblings.keys, directory) }
-    V2AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { Column {
-        OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("이름") },
+    V2AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = {
+        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        val reveal = remember { BringIntoViewRequester() }
+        val ime = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+        val field: @Composable () -> Unit = {
+            OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("이름") },
             isError = collision != null || name.isNotEmpty() && !validTavernEntryName(name),
             placeholder = { nameHint?.let { Text(it) } })
-        if (collision != null) {
-            Text("같은 이름의 ${if (collision.isDirectory) "폴더가" else "파일이"} 있어요. 같은 위치에서는 파일과 폴더도 이름이 달라야 해요.",
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (alternate != null) V2LinkAction("제안 이름 사용: $alternate", { name = alternate })
-        } else if (name.isNotEmpty() && !validTavernEntryName(name))
-            Text("경로 기호 없이 255바이트 이하의 이름을 입력해 주세요.", color = MaterialTheme.colorScheme.error)
-        else if (name == initial) Text("새 이름을 입력하면 확인할 수 있어요.", style = MaterialTheme.typography.bodySmall)
-    } }, confirmButton = { V2DialogAction(onClick = { onConfirm(name) }, enabled = validTavernEntryName(name) && name != initial && collision == null) { Text("확인") } },
+        }
+        val feedback: @Composable () -> Unit = {
+            Column(Modifier.bringIntoViewRequester(reveal)) {
+                if (collision != null) {
+                    Text("같은 이름의 ${if (collision.isDirectory) "폴더가" else "파일이"} 있어요.",
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (alternate != null) V2LinkAction("제안 이름 사용: $alternate", {
+                        name = alternate; focus.clearFocus(); keyboard?.hide()
+                    })
+                } else if (name.isNotEmpty() && !validTavernEntryName(name))
+                    Text("경로 기호 없이 255바이트 이하의 이름을 입력해 주세요.", color = MaterialTheme.colorScheme.error)
+                else if (name == initial) Text("새 이름을 입력하면 확인할 수 있어요.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        BoxWithConstraints {
+            if (maxWidth >= 440.dp) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { field() }; Box(Modifier.weight(1f)) { feedback() }
+            } else Column { field(); feedback() }
+        }
+        LaunchedEffect(collision, ime) {
+            if (collision != null && ime > 0) {
+                withFrameNanos { }; reveal.bringIntoView()
+            }
+        }
+    }, confirmButton = { V2DialogAction(onClick = { onConfirm(name) }, enabled = validTavernEntryName(name) && name != initial && collision == null) { Text("확인") } },
         dismissButton = { V2DialogAction(tone = V2DialogTone.Quiet, onClick = onDismiss) { Text("취소") } })
 }
 

@@ -146,7 +146,7 @@ internal fun SetupScreen(
                 Spacer(Modifier.height(12.dp))
                 Text(when (step) {
                     1 -> "SillyTavern은 Termux 안에서 돌아가요.\nF-Droid에서 Termux를 설치하고 한 번 열어 주세요."
-                    2 -> "Android에서 런처가 Termux에 명령을 보낼 수 있게 ‘Termux 환경에서 명령 실행’을 허용해 주세요."
+                    2 -> "Android에서 ‘Termux 환경에서 명령 실행’(Run commands in Termux environment)을 허용해 주세요."
                     3 -> "Termux 화면을 길게 눌러 붙여 넣고\nEnter를 누르세요."
                     4 -> "관리 스크립트를 연결하고 기존 설치를 확인해요. 지금 있는 파일을 지우거나 덮어쓰지 않아요."
                     else -> if (done) "처음 한 번만 필요한 설정을 모두 마쳤어요." else "처음이라면 정식 버전인 Release를 선택하세요. 이미 쓰던 폴더나 설치 ZIP도 가져올 수 있어요."
@@ -218,12 +218,13 @@ internal fun SetupScreen(
                     2 -> {
                         val settingsOnly = !env.commandPermissionGranted && state.commandPermissionNeedsSettings
                         if (!env.commandPermissionGranted && state.commandPermissionDenied) SettingsCaption(
-                            if (settingsOnly) "Android가 권한 창을 다시 띄우지 않아요. 앱 설정 → 권한 → 추가 권한에서 ‘Termux 환경에서 명령 실행’을 허용해 주세요."
+                            if (settingsOnly) "권한 창이 열리지 않으면 앱 설정 → 권한 → 추가 권한에서 ‘Termux 환경에서 명령 실행’(Run commands in Termux environment)을 허용해 주세요."
                             else "실행 권한이 없어 아직 연결할 수 없어요. 권한을 다시 요청하거나 앱 설정에서 허용해 주세요.")
                         SetupPrimary(if (env.commandPermissionGranted) "다음" else if (settingsOnly) "앱 권한 설정 열기" else "권한 허용", ready) {
                             if (env.commandPermissionGranted) requested = 3 else if (settingsOnly) onOpenPermissionSettings() else onRequestPermission()
                         }
                         if (ready && !settingsOnly) V2NavigationRow("앱 권한 설정 열기", onOpenPermissionSettings, description = "Android 설정 앱이 열려요.")
+                        if (ready && settingsOnly) V2NavigationRow("권한 창 다시 요청", onRequestPermission, description = "Android가 허용하면 권한 창을 열어요.")
                     }
                     3 -> {
                         val setup = state.termuxSetup
@@ -243,7 +244,7 @@ internal fun SetupScreen(
                                 setup.verified -> "허용됐어요"
                                 checking -> "확인하고 있어요"
                                 bad -> setup.detail.ifBlank { "아직 허용되지 않았어요. 붙여 넣고 Enter를 눌렀는지 확인해 주세요." }
-                                else -> "Termux에서 돌아오면 자동으로 확인해요"
+                                else -> "아래 ‘Termux 열기’로 나갔다 돌아오면 한 번 확인해요"
                             }, style = MaterialTheme.typography.labelMedium, color = ink)
                         }
                         if (ready && !setup.verified) {

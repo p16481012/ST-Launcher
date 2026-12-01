@@ -69,11 +69,23 @@ class FileLogPrototypeTest {
         } }
         ui.onNodeWithText("새로 만들기").performClick()
         ui.onNodeWithText("새 파일").performClick()
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("notes")
-        ui.onNodeWithText("같은 이름의 폴더가 있어요.", substring = true).assertExists()
+        val field = ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
+        field.performTouchInput { click() }
+        val requireIme = androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("requireEntryNameIme") == "1"
+        fun imeShownInFocusedWindow() = ui.runOnIdle {
+            check(android.os.Build.VERSION.SDK_INT >= 29)
+            android.view.inspector.WindowInspector.getGlobalWindowViews().any { root ->
+                root.hasWindowFocus() && androidx.core.view.ViewCompat.getRootWindowInsets(root)
+                    ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+            }
+        }
+        if (requireIme) ui.waitUntil(10_000) { imeShownInFocusedWindow() }
+        field.performTextInput("notes")
+        ui.onNodeWithText("같은 이름의 폴더가 있어요.", substring = true).assertIsDisplayed()
         ui.onNodeWithText("확인").assertIsNotEnabled()
-        ui.onNodeWithText("제안 이름 사용: notes (1)").performClick()
-        ui.onNodeWithText("확인").performClick()
+        ui.onNodeWithText("제안 이름 사용: notes (1)").assertIsDisplayed().performTouchInput { click() }
+        if (requireIme) ui.waitUntil(10_000) { !imeShownInFocusedWindow() }
+        ui.onNodeWithText("확인").assertIsEnabled().assertIsDisplayed().performTouchInput { click() }
         ui.runOnIdle { assertEquals(listOf("notes (1)"), created) }
     }
 

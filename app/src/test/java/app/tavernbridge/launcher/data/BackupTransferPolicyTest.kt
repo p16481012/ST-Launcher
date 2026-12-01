@@ -10,6 +10,20 @@ import org.junit.Test
 class BackupTransferPolicyTest {
     private val name = "SillyTavern-Launcher-20261123-123456.zip"
 
+    @Test fun encryptionUsesOpenedLengthOrCountsBoundedPipeWithoutCatalogMetadata() {
+        val zip = byteArrayOf(80,75,3,4,1,2,3)
+        val local = zip.inputStream()
+        assertEquals(7L, BackupTransferPolicy.measureOpenedZip(7, local, 100) {})
+        assertEquals(3, local.available())
+        assertEquals(7L, BackupTransferPolicy.measureOpenedZip(-1, zip.inputStream(), 7) {})
+        assertThrows(IllegalArgumentException::class.java) { BackupTransferPolicy.measureOpenedZip(-1, zip.inputStream(), 6) {} }
+        assertThrows(IllegalArgumentException::class.java) { BackupTransferPolicy.measureOpenedZip(-1, "not zip".byteInputStream(), 100) {} }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            var checkpoints = 0
+            BackupTransferPolicy.measureOpenedZip(-1, zip.inputStream(), 7) { if (++checkpoints == 5) throw kotlinx.coroutines.CancellationException() }
+        }
+    }
+
     @Test fun acceptsLauncherCollisionNamesButRejectsPathsAndControls() {
         assertTrue(BackupTransferPolicy.validFileName(name))
         assertTrue(BackupTransferPolicy.validFileName(name.replace(".zip", "-42 (1) (2).zip")))
@@ -47,10 +61,10 @@ class BackupTransferPolicyTest {
     }
 
     @Test fun refusesExistingOrUnknownDestinationBeforeWriting() {
-        assertEquals("ok", writeSelectedBackupDocument({ 0L }, {}) { "ok" })
+        assertEquals("ok", writeSelectedBackupDocument({ true }, {}) { "ok" })
         listOf(-1L, 1L, 4L, Long.MAX_VALUE).forEach { size ->
             assertThrows(BackupTransferPreflightException::class.java) {
-                writeSelectedBackupDocument({ size }, {}) { throw AssertionError("destination opened") }
+                writeSelectedBackupDocument({ size == 0L }, {}) { throw AssertionError("destination opened") }
             }
         }
     }
@@ -61,7 +75,7 @@ class BackupTransferPolicyTest {
             var checks = 0
             val interrupted = java.util.concurrent.CancellationException("fixture")
             val cancelled = assertThrows(java.util.concurrent.CancellationException::class.java) {
-                writeSelectedBackupDocument(destination::length, { if (++checks == 2) throw interrupted }) {
+                writeSelectedBackupDocument({ destination.length() == 0L }, { if (++checks == 2) throw interrupted }) {
                     throw AssertionError("destination opened after cancellation")
                 }
             }
@@ -69,7 +83,7 @@ class BackupTransferPolicyTest {
             assertTrue(destination.exists())
             assertEquals(0L, destination.length())
             assertThrows(SelectedBackupWriteException::class.java) {
-                writeSelectedBackupDocument(destination::length, {}) {
+                writeSelectedBackupDocument({ destination.length() == 0L }, {}) {
                     destination.outputStream().use { it.write(42) }
                     throw IOException("provider disconnected")
                 }

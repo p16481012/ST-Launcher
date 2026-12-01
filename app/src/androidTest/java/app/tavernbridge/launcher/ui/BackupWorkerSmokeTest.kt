@@ -63,6 +63,19 @@ class BackupWorkerSmokeTest {
             assertEquals(WorkInfo.State.SUCCEEDED,wm.getWorkInfoById(task.id).get()!!.state)
             assertEquals("not_ready",state.history().first().kind)
             assertTrue(state.receipts().isEmpty())
+            // A delayed read-only observer from before a process restart must
+            // never consume, retry, or report success for another UUID.
+            val current = JobPolicy.freshRequest(full=false,includeSecrets=false)
+            val obsolete = JobPolicy.freshRequest(full=true,includeSecrets=true)
+            val encoded = app.tavernbridge.launcher.model.BackupRequestCodec.encode(current)
+            state.prefs.edit().putString("pending",encoded).putString("handoff_id",current.id).commit()
+            val before = state.history()
+            val observer = TestListenableWorkerBuilder<AutoBackupReceiptWorker>(c)
+                .setInputData(workDataOf("id" to obsolete.id)).build()
+            kotlinx.coroutines.runBlocking { assertEquals(ListenableWorker.Result.success(),observer.doWork()) }
+            assertEquals(encoded,state.prefs.getString("pending",null))
+            assertEquals(before,state.history())
+            assertTrue(state.receipts().isEmpty())
             repeat(12) { state.record(AutoResult(it.toLong(),"server","")) }
             assertEquals(10,state.history().size)
             assertEquals(11L,state.history().first().time)

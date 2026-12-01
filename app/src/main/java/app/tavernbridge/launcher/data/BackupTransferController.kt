@@ -131,10 +131,7 @@ internal class BackupTransferController(context: Context) {
             val copied = resolver.openAssetFileDescriptor(checked.uri, "r", signal)?.use { descriptor ->
                 descriptor.createInputStream().use { input ->
                     reading.set(input)
-                    writeSelectedBackupDocument({
-                        documentSize(newDestination, signal).takeIf { it >= 0 }
-                            ?: resolver.openFileDescriptor(newDestination, "r", signal)?.use { it.statSize } ?: -1L
-                    }, { coroutine.ensureActive() }) {
+                    writeSelectedBackupDocument({ resolver.isEmptyPickedDocument(newDestination) }, coroutine::ensureActive) {
                         resolver.openAssetFileDescriptor(newDestination, "w", signal)?.use { targetDescriptor ->
                             targetDescriptor.createOutputStream().use { output ->
                                 writing.set(output)
@@ -165,31 +162,6 @@ internal class BackupTransferController(context: Context) {
         }
     }
 
-    /** Includes both metadata queries and the small ZIP probe in preparation cancellation. */
-    private suspend fun <T> withSourceAccess(
-        block: suspend (CancellationSignal, AtomicReference<InputStream?>) -> T,
-    ): T = withContext(Dispatchers.IO) {
-        val signal = CancellationSignal()
-        val reading = AtomicReference<InputStream?>(null)
-        val watcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally {
-                runCatching { signal.cancel() }
-                runCatching { reading.get()?.close() }
-            }
-        }
-        try {
-            currentCoroutineContext().ensureActive()
-            block(signal, reading).also { currentCoroutineContext().ensureActive() }
-        } catch (error: Exception) {
-            // Providers commonly report IOException / OperationCanceledException on close.
-            // Preserve coroutine cancellation instead of opening another picker or showing failure.
-            currentCoroutineContext().ensureActive()
-            throw error
-        } finally {
-            watcher.cancel()
-            reading.set(null)
-        }
-    }
 
     private suspend fun inspectSource(
         uri: Uri,

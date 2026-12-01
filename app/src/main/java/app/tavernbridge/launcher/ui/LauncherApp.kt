@@ -287,10 +287,15 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
     }
     var browserPickerOpen by rememberSaveable { mutableStateOf(false) }
     val permissionActivity = androidx.activity.compose.LocalActivity.current
+    var rationaleBefore by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted -> viewModel.onCommandPermissionResult(granted,
-        !granted && permissionActivity?.shouldShowRequestPermissionRationale(TermuxContract.PERMISSION_RUN_COMMAND) == false) }
+    ) { granted ->
+        viewModel.onCommandPermissionResult(granted, app.tavernbridge.launcher.model.preferCommandPermissionSettings(
+            granted, rationaleBefore, permissionActivity?.shouldShowRequestPermissionRationale(TermuxContract.PERMISSION_RUN_COMMAND),
+            state.commandPermissionNeedsSettings))
+        rationaleBefore = null
+    }
     val backupPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -783,7 +788,10 @@ private fun LauncherScaffold(state: LauncherUiState, viewModel: LauncherViewMode
                             setupCommand = viewModel.setupCommand,
                             onDownloadTermux = viewModel::openTermuxDownload,
                             onOpenTermux = viewModel::openTermux,
-                            onRequestPermission = { permissionLauncher.launch(TermuxContract.PERMISSION_RUN_COMMAND) },
+                            onRequestPermission = {
+                                rationaleBefore = permissionActivity?.shouldShowRequestPermissionRationale(TermuxContract.PERMISSION_RUN_COMMAND)
+                                permissionLauncher.launch(TermuxContract.PERMISSION_RUN_COMMAND)
+                            },
                             onOpenPermissionSettings = viewModel::openPermissionSettings,
                             onVerifyTermux = viewModel::checkTermuxInstalledFromSetup,
                             onConfirmFirstConnection = viewModel::confirmFirstConnection,
@@ -1118,7 +1126,7 @@ internal fun BackupStorageSetupCard(
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Text(
-                    "1. 아래 명령을 눌러 복사하세요.\n2. Termux를 열어 붙여넣고 Enter를 누른 뒤 저장공간 접근을 허용하세요.\n3. 런처로 돌아오면 연결을 확인해요.",
+                    "1. 아래 명령을 눌러 복사하세요.\n2. ‘Termux 열기’를 눌러 붙여넣고 Enter를 누른 뒤 저장공간 접근을 허용하세요.\n3. 이 버튼으로 나갔다 돌아오면 자동 확인해요. 직접 Termux를 열었다면 ‘연결 확인’을 눌러 주세요.",
                     modifier = Modifier.padding(14.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )

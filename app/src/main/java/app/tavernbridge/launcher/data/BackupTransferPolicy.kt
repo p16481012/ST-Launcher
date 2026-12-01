@@ -21,25 +21,43 @@ internal object BackupTransferPolicy {
         require(expectedSize >= 4 && (openedLength < 0 || openedLength == expectedSize)) {
             "선택한 ZIP의 실제 크기가 백업과 달라요. 원본 백업 파일인지 확인해 주세요."
         }
-        val magic = ByteArray(4)
-        for (i in magic.indices) {
-            checkpoint()
-            val next = input.read()
-            require(next >= 0) { "ZIP 파일이 잘렸어요. 원본을 다시 선택해 주세요." }
-            magic[i] = next.toByte()
+        require(measureOpenedZip(openedLength, input, expectedSize, checkpoint = checkpoint) == expectedSize) {
+            "선택한 ZIP의 실제 크기가 백업과 달라요. 원본 백업 파일인지 확인해 주세요."
         }
-        require(validZipSignature(magic)) { "ZIP 백업이 아닙니다. 선택한 파일을 확인해 주세요." }
-        if (openedLength >= 0) return
+    }
+
+    /** A local descriptor needs only four bytes of I/O; a provider pipe is counted once
+     * with a fixed buffer and one look-ahead byte. Never trust the file picker's cached SIZE. */
+    fun measureOpenedZip(openedLength: Long, input: InputStream, limit: Long,
+                         allowSpanned: Boolean = false, checkpoint: () -> Unit): Long {
+        require(limit >= 4 && (openedLength < 0 || openedLength in 4..limit)) { "ZIP 파일의 크기가 허용 범위를 벗어났어요." }
+        readZipPrefix(input, allowSpanned, checkpoint)
+        if (openedLength >= 0) return openedLength
         val buffer = ByteArray(64 * 1024)
-        var left = expectedSize - 4
-        while (left > 0) {
+        var count = 4L
+        while (count < limit) {
             checkpoint()
-            val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
-            require(n > 0) { "선택한 ZIP을 끝까지 읽지 못했어요. 원본 백업 파일인지 확인해 주세요." }
-            left -= n
+            val n = input.read(buffer, 0, minOf(limit - count, buffer.size.toLong()).toInt())
+            if (n < 0) return count
+            require(n > 0) { "파일 앱에서 ZIP 데이터를 받지 못했어요. 원본을 다시 선택해 주세요." }
+            count += n
         }
         checkpoint()
-        require(input.read() < 0) { "선택한 ZIP의 실제 크기가 백업보다 커요. 원본 백업 파일인지 확인해 주세요." }
+        require(input.read() == -1) { "ZIP 파일의 크기가 허용 범위를 넘었어요." }
+        return count
+    }
+
+    fun readZipPrefix(input: InputStream, allowSpanned: Boolean, checkpoint: () -> Unit): ByteArray {
+        val magic = ByteArray(4) {
+            checkpoint()
+            val n = input.read()
+            require(n >= 0) { "ZIP 파일이 잘렸어요. 원본을 다시 선택해 주세요." }
+            n.toByte()
+        }
+        require(validZipSignature(magic) || (allowSpanned && magic.contentEquals(byteArrayOf(80, 75, 7, 8)))) {
+            "ZIP 백업이 아닙니다. 선택한 파일을 확인해 주세요."
+        }
+        return magic
     }
 
     fun validZipSignature(bytes: ByteArray): Boolean = bytes.size == 4 && bytes[0] == 0x50.toByte() &&

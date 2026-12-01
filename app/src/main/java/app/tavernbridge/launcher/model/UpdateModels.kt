@@ -19,6 +19,7 @@ data class UpdatePreflight(
     val changes: List<UpdateCommit> = emptyList(),
     val changesAvailable: Boolean = false,
     val changesTruncated: Boolean = false,
+    val launcherPinnedNpmPolicy: Boolean = false,
 )
 
 data class UpdateCommit(val commit: String, val subject: String)

@@ -28,6 +28,8 @@ import app.tavernbridge.launcher.data.OperationResultStore
 import app.tavernbridge.launcher.data.ThemePreferences
 import app.tavernbridge.launcher.data.BackupReminderStore
 import app.tavernbridge.launcher.data.BackupTransferController
+import app.tavernbridge.launcher.data.BackupTransferPreflightException
+import app.tavernbridge.launcher.data.SelectedBackupWriteException
 import app.tavernbridge.launcher.model.BackupArchive
 import app.tavernbridge.launcher.model.SafetyInventoryItem
 import app.tavernbridge.launcher.model.TavernFileEntry
@@ -177,6 +179,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             workingStartedAtMillis = System.currentTimeMillis(),
             setupDeferred = guidePreferences.getBoolean("deferred", false),
             acknowledgedDiagnosticKeys = diagnosticPreferences.getStringSet("seen", emptySet()).orEmpty().toSet(),
+            commandPermissionDenied = guidePreferences.getBoolean("command_denial_confirmed", false),
+            commandPermissionNeedsSettings = guidePreferences.getBoolean("command_denial_confirmed", false),
             theme = themePreferences.loadTheme(),
             displayPreferences = themePreferences.loadDisplay(),
             configuredPort = repository.configuredPort(),
@@ -1972,7 +1976,14 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
                 when {
                     candidate.sameInstallation -> "현재 SillyTavern 설치를 확인했습니다. 기존 폴더를 그대로 사용합니다."
                     result.stdout.lineSequence().any { it == "source_cleanup_failed=1" } ->
-                        "설치는 가져왔지만 원본 폴더를 정리하지 못했습니다. 새 설치를 확인한 뒤 원본을 직접 정리해 주세요."
+                        "설치는 가져왔어요. " + when (result.stdout.lineSequence()
+                            .firstOrNull { it.startsWith("source_cleanup_reason=") }?.substringAfter('=')) {
+                            "changed" -> "원본 폴더가 처음 검사했을 때와 달라 삭제하지 않았어요. 두 폴더를 비교해 주세요."
+                            "running" -> "원본 폴더의 서버가 실행 중이어서 원본은 삭제하지 않았어요."
+                            "incomplete" -> "원본 삭제를 마치지 못했어요. 새 설치를 확인한 뒤 원본에 남은 파일을 확인해 주세요."
+                            "unverified" -> "원본을 끝까지 확인할 수 없어 삭제하지 않았어요. 새 설치와 원본을 확인해 주세요."
+                            else -> "원본 정리를 마치지 못했어요. 새 설치와 원본에 남은 파일을 확인해 주세요."
+                        }
                     result.stdout.lineSequence().any { it == "source_removed=1" } ->
                         "기존 설치를 이동했습니다. 검증 완료 후 원본 폴더를 정리했습니다."
                     result.stdout.lineSequence().any { it == "source_kept=1" } ->
@@ -3119,7 +3130,25 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
         val transfer = state.value.encryptedBackup?.takeIf { it.id == id && it.phase == EncryptedBackupPhase.SOURCE_OPEN } ?: return
         if (uri == null) { cancelEncryptedBackup(); return }
         encryptedBackupSource = uri
-        mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.PASSWORD)) }
+        if (transfer.mode == EncryptedBackupMode.RESTORE) {
+            mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.PASSWORD)) }
+            return
+        }
+        mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.CHECK_SOURCE)) }
+        encryptedBackupJob = viewModelScope.launch {
+            val next = try {
+                transfer.copy(total = encryptedBackupFiles.inspectSource(uri), phase = EncryptedBackupPhase.PASSWORD)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                val reason = when (error) {
+                    is SecurityException -> "파일을 읽을 권한이 없어요. 파일 앱에서 원본을 다시 선택해 주세요."
+                    is IllegalArgumentException, is BackupTransferPreflightException -> error.message
+                    else -> null
+                } ?: "원본 ZIP을 읽지 못했어요. 파일 앱에서 다시 선택해 주세요."
+                transfer.copy(phase = EncryptedBackupPhase.ERROR, error = reason)
+            }
+            mutableState.update { if (it.encryptedBackup?.id == transfer.id) it.copy(encryptedBackup = next) else it }
+        }
     }
 
     fun submitEncryptedBackupPassword(password: CharArray) {
@@ -3157,7 +3186,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
             }
             try {
                 if (transfer.mode == EncryptedBackupMode.EXPORT) {
-                    encryptedBackupFiles.encrypt(source, requireNotNull(destination), password, progress)
+                    encryptedBackupFiles.encrypt(source, requireNotNull(destination), password, transfer.total, progress)
                     mutableState.update { it.copy(encryptedBackup = null, message = "암호화 백업을 저장했습니다. 원본 ZIP은 그대로 남아 있습니다.",
                         lastOperationResult = operationSummary(operation, "암호화 백업 저장", "암호화 백업을 저장했습니다. 원본 ZIP은 유지했습니다.", true, started)) }
                     encryptedBackupSource = null
@@ -3175,7 +3204,9 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
                 encryptedBackupSource = null
                 throw cancelled
             } catch (error: Exception) {
-                val detail = error.message ?: "암호화 백업 처리에 실패했습니다. 원본과 설치 데이터는 유지했습니다."
+                val reason = error.message ?: "암호화 백업 처리에 실패했습니다. 원본과 설치 데이터는 유지했습니다."
+                val detail = if (destination != null && error !is SelectedBackupWriteException)
+                    "$reason 선택한 저장 위치에 빈 파일이나 미완성 파일이 남았는지 확인해 주세요." else reason
                 mutableState.update { it.copy(encryptedBackup = transfer.copy(phase = EncryptedBackupPhase.ERROR, error = detail),
                     lastOperationResult = operationSummary(operation, "암호화 백업 처리", detail, false, started, "ENCRYPTED_BACKUP_FAILED")) }
             } finally { password.fill('\u0000') }
@@ -3186,7 +3217,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     fun cancelEncryptedBackup(id: String? = state.value.encryptedBackup?.id) {
         val transfer = state.value.encryptedBackup?.takeIf { it.id == id } ?: return
         if (transfer.phase == EncryptedBackupPhase.RUNNING) { encryptedBackupJob?.cancel(); return }
-        if (transfer.phase == EncryptedBackupPhase.CHECK_RESTORE) encryptedBackupJob?.cancel()
+        if (transfer.phase in setOf(EncryptedBackupPhase.CHECK_SOURCE, EncryptedBackupPhase.CHECK_RESTORE)) encryptedBackupJob?.cancel()
         encryptedBackupPassword?.fill('\u0000'); encryptedBackupPassword = null
         encryptedBackupSource = null
         authenticatedZipExpiry?.cancel()
@@ -3325,6 +3356,7 @@ it.copy(backgroundStatus = repository.backgroundStatus(it.environment.processRun
     }
 
     fun onCommandPermissionResult(granted: Boolean, needsSettings: Boolean = false) {
+        guidePreferences.edit().putBoolean("command_denial_confirmed", !granted && needsSettings).apply()
         mutableState.update { it.copy(commandPermissionDenied = !granted, commandPermissionNeedsSettings = !granted && needsSettings) }
         if (!state.value.hasInstallationHistory) {
             refreshAfterResume()

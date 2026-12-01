@@ -204,6 +204,27 @@ zip_regression_expect_exit 26 dependency-failure zip_regression_full_dependency_
 [[ "$(cat "$TEST_ROOT/zip-dependency-failure/launcher/dependency-lock.sha256")" == original-hash ]] ||
     fail "dependency failure did not restore the dependency hash"
 
+zip_regression_data_only_broken_git() {
+    local kind="$1" archive=SillyTavern-Launcher-20000101-000022.zip object
+    zip_regression_setup "data-git-$kind"
+    zip_regression_install "$ST_HOME" original 1
+    if [[ "$kind" == head ]]; then
+        git -C "$ST_HOME" symbolic-ref HEAD refs/heads/missing-test-branch
+    else
+        object="$(git -C "$ST_HOME" rev-parse 'HEAD^{tree}')"
+        rm -- "$ST_HOME/.git/objects/${object:0:2}/${object:2}"
+    fi
+    mkdir -p "$ZIP_CASE_ROOT/payload/data/default-user"
+    printf 'restored' > "$ZIP_CASE_ROOT/payload/data/default-user/state.txt"
+    zip_regression_manifest "$ZIP_CASE_ROOT/payload" user_data
+    zip_regression_archive "$ZIP_CASE_ROOT/payload" "$DOWNLOAD_DIR/$archive"
+    restore_backup "$archive"
+}
+for kind in head tree; do
+    zip_regression_expect_exit 0 "data-git-$kind" zip_regression_data_only_broken_git "$kind"
+    [[ "$(cat "$TEST_ROOT/zip-data-git-$kind/install/data/default-user/state.txt")" == restored ]] || fail "data-only restore blocked by Git"
+done
+
 zip_regression_partial_copy_failure() {
     zip_regression_setup partial-copy
     zip_regression_install "$ST_HOME" original
@@ -419,5 +440,10 @@ for zip_unsafe_case in traversal:21 duplicate:21 symlink:22 encrypted:23 size-mi
     zip_regression_expect_exit "${zip_unsafe_case#*:}" "unsafe-$zip_unsafe_name" zip_regression_unsafe_archive "$zip_unsafe_name"
     [[ "$(cat "$TEST_ROOT/zip-unsafe-$zip_unsafe_name/install/data/default-user/state.txt")" == original ]] ||
         fail "unsafe $zip_unsafe_name ZIP modified live data"
+done
+for kind in windows-codepage windows-separator; do
+    zip_regression_expect_exit 23 "unsafe-$kind" zip_regression_unsafe_archive "$kind"
+    grep -Fq 'tar.exe -a -cf ST-data-new.zip --options zip:hdrcharset=UTF-8 data' "$TEST_ROOT/zip-unsafe-$kind.output" || fail "missing Windows repack instructions"
+    [[ "$(cat "$TEST_ROOT/zip-unsafe-$kind/install/data/default-user/state.txt")" == original ]] || fail "unsupported ZIP changed live data"
 done
 echo "manager malicious-ZIP regression tests passed"

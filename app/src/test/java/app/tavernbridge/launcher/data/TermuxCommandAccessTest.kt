@@ -4,6 +4,10 @@ import app.tavernbridge.launcher.model.TermuxSetupState
 import app.tavernbridge.launcher.model.TermuxSetupStatus
 import app.tavernbridge.launcher.model.UserOperationCancelled
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,6 +16,26 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TermuxCommandAccessTest {
+    @Test fun inventoryWaitsForDoctorButWritesNeverWaitOrBypassAFailedCheck() = runBlocking {
+        val checking = TermuxSetupState(TermuxSetupStatus.CHECKING)
+        val states = MutableStateFlow(checking)
+        suspend fun gate(args: String, granted: Boolean = true): TermuxSetupState? {
+            TermuxCommandAccess.awaitInventoryCheck(args, states)
+            return TermuxCommandAccess.blockedState(args, states.value, true, granted)
+        }
+        val read = async(start = CoroutineStart.UNDISPATCHED) { gate("library-list x cards") }
+        val backup = async(start = CoroutineStart.UNDISPATCHED) { gate("list-backups overview", false) }
+        assertFalse(read.isCompleted); assertFalse(backup.isCompleted)
+        assertEquals(checking, gate("library-trash x"))
+        assertEquals(checking, gate("library-undo x"))
+        states.value = TermuxSetupState(TermuxSetupStatus.READY)
+        assertNull(read.await()); assertEquals(TermuxSetupStatus.PERMISSION_REQUIRED, backup.await()?.status)
+        states.value = checking
+        val failed = async(start = CoroutineStart.UNDISPATCHED) { gate("list-users") }
+        states.value = TermuxSetupState(TermuxSetupStatus.EXTERNAL_APPS_DISABLED)
+        assertEquals(TermuxSetupStatus.EXTERNAL_APPS_DISABLED, failed.await()?.status)
+    }
+
     @Test fun cancellationAfterVerifiedDoctorResponseKeepsAccessToCancelQueuedOperations() {
         val ready = TermuxSetupState(TermuxSetupStatus.READY)
         assertTrue(TermuxCommandAccess.keepsVerifiedResponse(ready, UserOperationCancelled()))

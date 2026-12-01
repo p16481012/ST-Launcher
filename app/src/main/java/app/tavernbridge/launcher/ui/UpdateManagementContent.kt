@@ -80,6 +80,7 @@ internal fun UpdateManagementContent(state: LauncherUiState, mod: Modifier,
                 ToolDivider()
                 if (report.modifiedFiles.isEmpty()) ToolRow("수정된 파일", trailing = "없음") else {
                     ToolRow("수정된 파일 ${report.modifiedFiles.size}개", "별도 안전 파일에 보관하지만 새 버전에는 자동으로 적용되지 않아요.", danger = true)
+                    if (report.launcherPinnedNpmPolicy) ToolRow("런처가 바꾼 .npmrc", "가져온 설치의 npm 설정이 검토한 공식 설정과 달라, 런처가 보호 설정으로 교체했어요.")
                     SelectionContainer {
                         Text(report.modifiedFiles.joinToString("\n"), Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
                             style = MaterialTheme.typography.bodySmall, fontFamily = V2Mono)

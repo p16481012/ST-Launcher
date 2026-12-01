@@ -51,5 +51,41 @@ class BackupJobPolicyTest {
         assertTrue(JobPolicy.repeatedSkips(listOf(first.copy(time=7*86400000L),first)))
         assertFalse(JobPolicy.repeatedSkips(listOf(first.copy(time=7*86400000L),first.copy(kind="ok"),first)))
     }
+    @Test fun backgroundDeliveryIsNotAPublicationAndTheSameWindowCannotDispatchAgain() {
+        val now = 2_000_000_000L
+        assertTrue(JobPolicy.claimAllowed(0,now))
+        assertFalse(JobPolicy.claimAllowed(now,now+100))
+        assertTrue(JobPolicy.claimAllowed(now,now+7L*86_400_000))
+        for (pending in listOf("running","unknown","unavailable","")) {
+            assertNull(JobPolicy.observed(pending,5_000))
+            assertNull(JobPolicy.delivered("auto_status=$pending",now))
+        }
+        assertEquals("failed" to "AUTO_HANDOFF_EXPIRED", JobPolicy.observed("unknown",JobPolicy.OBSERVE_LIMIT))
+        assertEquals("failed" to "AUTO_UNCONFIRMED", JobPolicy.observed("unconfirmed",5_000))
+        assertEquals("busy" to "",JobPolicy.observed("busy",0))
+        assertEquals("server" to "",JobPolicy.observed("server",0))
+        assertEquals("failed" to "BACKUP_NO_SPACE",JobPolicy.observed("failure_58",0))
+        assertEquals("failed" to "AUTO_HANDOFF_EXPIRED",JobPolicy.observed("expired",0))
+    }
+    @Test fun deniedBackgroundStartAndNotificationCopyDoNotBlameTermux() {
+        assertTrue(JobPolicy.backgroundDenied(IllegalStateException("Not allowed to start service Intent: app is in background")))
+        assertTrue(JobPolicy.backgroundDenied(RuntimeException(IllegalStateException("startForegroundService() not allowed"))))
+        assertFalse(JobPolicy.backgroundDenied(IllegalStateException("file absent")))
+        assertFalse(JobPolicy.failureNotice(JobPolicy.failureDetail("AUTO_BACKGROUND_DENIED")).contains(".."))
+    }
+    @Test fun backgroundHandoffSchedulesAReadOnlySuccessorBeforeWritingAndStopsOnFailure() = kotlinx.coroutines.runBlocking {
+        val events = mutableListOf<String>()
+        suspend fun attempt(enabled:Boolean, schedulingFails:Boolean=false) {
+            JobPolicy.handoff({ events += "receipt"; if(schedulingFails) error("scheduler unavailable") },
+                { enabled }, {events += "skip"}, { events += "send" })
+        }
+        attempt(true)
+        assertEquals(listOf("receipt","send"),events)
+        events.clear(); attempt(false)
+        assertEquals(listOf("receipt","skip"),events)
+        events.clear()
+        try { attempt(true,true); fail("should not dispatch without receipt check") } catch (_: IllegalStateException) {}
+        assertEquals(listOf("receipt"),events)
+    }
 }
 

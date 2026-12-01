@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.tavernbridge.launcher.data.LauncherRepository
+import app.tavernbridge.launcher.model.openConversationWhenReachable
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,13 @@ internal data class CardScreenState(
     val cards get() = incoming.mapNotNull { it.card }
 }
 
+/** Only a completed, successful import may offer this action; its snapshot cannot prove the port still responds. */
+internal suspend fun CardScreenState.openSharedConversation(ping: suspend () -> Boolean, current: () -> Boolean,
+    unavailable: () -> Unit, open: () -> Unit) {
+    if (step == ShareStep.DONE && serverRunning && results.any { it.filename != null })
+        openConversationWhenReachable(ping, current, unavailable, open)
+}
+
 @Suppress("DEPRECATION")
 private fun sharedUris(intent: Intent): List<Uri> {
     require(intent.action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) { "파일 앱의 공유하기에서 열어 주세요." }
@@ -51,7 +59,9 @@ private fun sharedUris(intent: Intent): List<Uri> {
         (0 until clip.itemCount).map { clip.getItemAt(it).uri ?: error("파일을 다시 공유해 주세요.") }
     }
     require(uris.isNotEmpty() && (intent.action != Intent.ACTION_SEND || uris.size == 1))
-    require(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "공유 앱이 파일 읽기 권한을 주지 않았어요." }
+    require(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
+        if (uris.any { it.authority == "com.termux.files" }) TERMUX_CARD_GRANT_HINT else "공유 앱이 파일 읽기 권한을 주지 않았어요."
+    }
     // Android migrates standard EXTRA_STREAM shares to ClipData when they leave the sending process.
     // A crafted, different EXTRA_STREAM must not borrow old SAF grants held by the launcher.
     val grants = intent.clipData
@@ -209,12 +219,25 @@ internal class ShareImportModel(app: Application) : AndroidViewModel(app) {
                 results += result
                 state = state.copy(results = results.toList())
             }
-            state = state.copy(step = ShareStep.DONE)
+            state = state.copy(step = ShareStep.DONE, detail = "")
             withContext(Dispatchers.IO) { activeDir?.let(::clearSession) }
         }
     }
 
-    fun openTavern(): Boolean = repo.openBrowser(repo.configuredPort())
+    private var opening = false
+
+    suspend fun openTavern(active: () -> Boolean) {
+        if (opening) return
+        opening = true
+        try {
+            val v = version
+            val port = repo.configuredPort()
+            state.openSharedConversation({ repo.pingServer(port) },
+                { active() && v == version && state.step == ShareStep.DONE && repo.configuredPort() == port },
+                { state = state.copy(serverRunning = false, detail = "서버가 응답하지 않아 브라우저를 열지 않았어요. 런처에서 서버 상태를 확인해 주세요.") },
+                { if (!repo.openBrowser(port)) state = state.copy(detail = "브라우저를 열지 못했어요.") })
+        } finally { opening = false }
+    }
 
     override fun onCleared() {
         job?.cancel()

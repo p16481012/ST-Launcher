@@ -215,6 +215,35 @@ automatic_fixture() {
     [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_status=missing_or_changed ]] || fail 'modified ZIP was accepted as a newly verified backup'
 }
 run_case 0 automatic automatic_fixture automatic
+handoff_fixture() {
+    setup "$1"
+    export ST_BACKUP_REQUEST_ID=12345678-1234-1234-1234-123456789abc
+    local deadline=$(( $(date +%s) + 300 )) original_manager="$MANAGER_SCRIPT_PATH"
+    MANAGER_SCRIPT_PATH="$CASE_ROOT/job-child"
+    cat > "$MANAGER_SCRIPT_PATH" <<'AUTO_FIXTURE'
+[[ "$1" == backup-auto && "$2" == user_data && "$3" == 0 ]] || exit 64
+echo x >> "$ST_LAUNCHER_HOME/calls"
+case "$AUTO_MODE" in skip) echo auto_skip=server ;; space) exit 58 ;; esac
+AUTO_FIXTURE
+    export AUTO_MODE=skip
+    [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_status=unknown ]] || fail 'unexpected handoff'
+    automatic_backup_dispatch "$deadline" user_data 0 ''
+    automatic_backup_dispatch "$deadline" user_data 0 ''
+    [[ "$(wc -l < "$LAUNCHER_HOME/calls")" -eq 1 ]] || fail 'handoff was dispatched twice'
+    [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_skip=server ]] || fail 'server skip lost'
+    export ST_BACKUP_REQUEST_ID=22345678-1234-1234-1234-123456789abc AUTO_MODE=space
+    automatic_backup_dispatch "$deadline" user_data 0 ''
+    [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_status=failure_58 ]] || fail 'space failure lost'
+    export ST_BACKUP_REQUEST_ID=32345678-1234-1234-1234-123456789abc
+    automatic_backup_dispatch 1234567890 user_data 0 ''
+    [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_skip=expired ]] || fail 'late start accepted'
+    [[ "$(wc -l < "$LAUNCHER_HOME/calls")" -eq 2 ]] || fail 'expired task wrote'
+    export ST_BACKUP_REQUEST_ID=42345678-1234-1234-1234-123456789abc AUTO_MODE=done
+    automatic_backup_dispatch "$deadline" user_data 0 ''
+    [[ "$(automatic_backup_status "$ST_BACKUP_REQUEST_ID")" == auto_skip=unconfirmed ]] || fail 'claimed success without ZIP'
+    MANAGER_SCRIPT_PATH="$original_manager"
+}
+run_case 0 automatic-handoff handoff_fixture automatic-handoff
 run_case 0 happy happy happy
 run_case 0 config-only config_export config-only config 0
 run_case 0 update-config config_export update-config user_data,extensions,config 0

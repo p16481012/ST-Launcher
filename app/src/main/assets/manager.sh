@@ -1126,6 +1126,11 @@ install_dependencies() {
     (
         cd "$ST_HOME"
         export NODE_ENV=production
+        # Keep the stricter launcher install policy even for a reviewed older
+        # Git version whose tracked .npmrc did not yet contain these settings.
+        if [[ "$(git config --local --no-includes --get stlauncher.legacyNpmPolicy 2>/dev/null || true)" == 1 ]]; then
+            export npm_config_allow_directory=none npm_config_allow_file=none npm_config_allow_git=none
+        fi
         run_transaction_command npm install --no-save --no-audit --no-fund --loglevel=notice --no-progress --omit=dev --ignore-scripts
     ) >> "$LOG_FILE" 2>&1 &
     local npm_pid=$!
@@ -1515,6 +1520,9 @@ update_preflight() {
     write_progress 0 "수정 파일 확인" "업데이트를 방해할 수 있는 로컬 변경을 실제로 검사하고 있습니다."
     dirty_files="$(checked_update_status)" || exit 31
     dirty_files="$(sed 's/^...//' <<< "$dirty_files")"
+    if grep -Fxq '.npmrc' <<< "$dirty_files" && launcher_pinned_npm_policy "$ST_HOME"; then
+        echo 'launcher_pinned_npmrc=1'
+    fi
     dirty_count="$(printf '%s\n' "$dirty_files" | sed '/^$/d' | wc -l)"
     record_processing "수정 파일 검사 완료 · 변경 항목 ${dirty_count}개"
     write_progress 0 "업데이트 정보 가져오기" "$branch 브랜치의 최신 커밋 정보를 GitHub에서 가져오고 있습니다."
@@ -2188,6 +2196,28 @@ backup_selected() {
     fi
 }
 
+# The Android scheduler only hands off this command. Termux owns the compression
+# process, not a long-running WorkManager foreground service. A UUID can be
+# delivered at most once, including a stop/busy/failure before the ZIP claim.
+automatic_backup_dispatch() {
+    local id="${ST_BACKUP_REQUEST_ID:-}" root="$LAUNCHER_HOME/auto-jobs" code=0 state
+    local deadline="${1:-}"; shift
+    [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && ! -L "$root" ]] || return 64
+    [[ "$deadline" =~ ^[1-9][0-9]{8,10}$ ]] || return 64
+    local job="$root/$id"
+    mkdir -p -m 700 -- "$root" || return 1
+    if ! mkdir -m 700 -- "$job"; then [[ -d "$job" && ! -L "$job" ]]; return; fi
+    if (( $(date +%s) > deadline )); then printf 'expired\n' > "$job/result"; return 0; fi
+    # A separate bash retains its normal errexit/EXIT cleanup and operation lock.
+    # Keep only this bounded marker; command output can contain private filenames.
+    bash "$MANAGER_SCRIPT_PATH" backup-auto "$@" | awk '$0 == "auto_skip=server" {skip=1} END {if(skip) print "server"}' > "$job/skip" || code=$?
+    if [[ "$code" == 11 ]]; then state=busy
+    elif [[ "$code" != 0 ]]; then state="failure_$code"
+    elif [[ -s "$job/skip" ]]; then state=server
+    else state=finished; fi
+    printf '%s\n' "$state" > "$job/result.tmp" && mv -fT -- "$job/result.tmp" "$job/result"
+}
+
 # Re-read the actual ZIP identity before reporting success. The app may have
 # been killed between publication and callback, or a file may have been moved.
 automatic_backup_status() {
@@ -2195,6 +2225,20 @@ automatic_backup_status() {
     [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 64
     [[ ! -L "$root" && ! -L "$root/$id" ]] || return 64
     done="$root/$id/done"
+    local jobs="$LAUNCHER_HOME/auto-jobs" job_state
+    [[ ! -L "$jobs" && ! -L "$jobs/$id" ]] || return 64
+    if [[ ! -f "$done" && -d "$jobs/$id" ]]; then
+        if [[ ! -e "$jobs/$id/result" ]]; then echo 'auto_status=running'; return 0; fi
+        [[ -f "$jobs/$id/result" && ! -L "$jobs/$id/result" && "$(stat -c %s -- "$jobs/$id/result")" -le 24 ]] || return 64
+        IFS= read -r job_state < "$jobs/$id/result" || return 64
+        case "$job_state" in
+            server|busy|expired) printf 'auto_skip=%s\n' "$job_state" ;;
+            finished) echo 'auto_skip=unconfirmed' ;; # Never report success without a live ZIP receipt.
+            failure_*) [[ "$job_state" =~ ^failure_[1-9][0-9]{0,2}$ ]] || return 64; printf 'auto_status=%s\n' "$job_state" ;;
+            *) return 64 ;;
+        esac
+        return 0
+    fi
     [[ -d "$root/$id" ]] || { echo 'auto_status=unknown'; return 0; }
     [[ -f "$done" && ! -L "$done" ]] || { echo 'auto_skip=unconfirmed'; return 0; }
     [[ "$(stat -c %s -- "$done")" -le 512 ]] || return 64
@@ -2493,7 +2537,17 @@ try {
         const flags = h.readUInt16LE(8), method = h.readUInt16LE(10), nameLength = h.readUInt16LE(28), extraLength = h.readUInt16LE(30);
         if ((flags & 1) || (method !== 0 && method !== 8)) fail(23, '암호화되었거나 지원하지 않는 압축 방식의 ZIP입니다.');
         const rawName = read(cursor + 46, nameLength), name = rawName.toString('utf8');
-        if (!Buffer.from(name, 'utf8').equals(rawName)) fail(23, 'UTF-8로 읽을 수 없는 ZIP 파일 이름입니다. UTF-8 ZIP으로 저장해 주세요.');
+        // Never guess the code page or silently change the extracted name. For
+        // a PC data backup, give an example using the original data directory.
+        const repack = 'PC에서 원래 폴더 구성을 유지해 UTF-8 ZIP으로 다시 압축해 주세요. 사용자 데이터만 옮기는 예: data의 상위 폴더에서 아직 없는 ZIP 이름으로 실행하세요. tar.exe -a -cf ST-data-new.zip --options zip:hdrcharset=UTF-8 data';
+        if (!Buffer.from(name, 'utf8').equals(rawName)) fail(23, 'ZIP 안에 UTF-8로 읽을 수 없는 파일 이름이 있어요. ' + repack);
+        if (name.includes('\\')) {
+            // Only benign relative Windows paths get compatibility guidance;
+            // a drive, rooted path or parent traversal remains an unsafe path.
+            const pieces = name.replace(/[\\/]+$/, '').split(/[\\/]/);
+            if (!/[\x00-\x1f\x7f:]/.test(name) && !/^[\\/]/.test(name) &&
+                pieces.every(p => p && p !== '..' && p !== '.')) fail(23, 'Windows 역슬래시 경로로 저장된 ZIP은 지원하지 않아요. ' + repack);
+        }
         const canonical = name.replace(/^(\.\/)+/, '').replace(/\/$/, '');
         if (!canonical || /[\x00-\x1f\x7f\\:]/.test(name) || name.startsWith('/') || canonical.split('/').some(p => p === '..' || p === '.' || !p)) fail(21, 'ZIP 안에 안전하지 않은 경로가 있습니다.');
         if (names.has(canonical)) fail(21, 'ZIP 안에 중복되거나 충돌하는 경로가 있습니다.');
@@ -3417,15 +3471,30 @@ valid_full_installation() {
 }
 
 restore_data_placeholder() {
-    local repo="$1" data="$2" record
+    local repo="$1" data="$2" mode="${3:-strict}" record
     # data/.gitkeep is program scaffolding, not a user profile. Restore only
     # the tracked *empty regular file*, never bytes from an incoming Git object.
-    [[ -d "$repo/.git" ]] || return 0
-    record="$(git --no-replace-objects -c safe.directory="$repo" -C "$repo" ls-tree HEAD -- data/.gitkeep)" || return 1
-    [[ "$record" == "100644 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"$'\tdata/.gitkeep' ]] || return 0
     [[ -d "$data" && ! -L "$data" && ! -L "$data/.gitkeep" ]] || return 1
+    [[ ! -e "$data/.gitkeep" || -f "$data/.gitkeep" ]] || return 1
+    [[ -d "$repo/.git" ]] || return 0
+    if ! record="$(git --no-replace-objects -c safe.directory="$repo" -C "$repo" ls-tree HEAD -- data/.gitkeep 2>/dev/null)"; then
+        [[ "$mode" == data-only ]] || return 1
+        record_processing "설치의 Git 정보를 읽지 못해 빈 .gitkeep만 복원하지 않았어요. 사용자 데이터 복원은 계속해요."
+        return 0
+    fi
+    [[ "$record" == "100644 blob e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"$'\tdata/.gitkeep' ]] || return 0
     if [[ -e "$data/.gitkeep" ]]; then [[ -f "$data/.gitkeep" ]]; return; fi
     (set -C; : > "$data/.gitkeep")
+}
+
+launcher_pinned_npm_policy() {
+    local repo="$1" pinned tracked bytes
+    pinned="$(git config --file "$repo/.git/config" --no-includes --get stlauncher.replacedNpmBlob 2>/dev/null)" || return 1
+    [[ "$pinned" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && -f "$repo/.npmrc" && ! -L "$repo/.npmrc" ]] || return 1
+    bytes="$(stat -c '%s' -- "$repo/.npmrc" 2>/dev/null)" || return 1
+    [[ "$bytes" =~ ^[0-9]+$ && "$bytes" -le 512 ]] || return 1
+    tracked="$(git --no-replace-objects -C "$repo" rev-parse --verify HEAD:.npmrc 2>/dev/null)" || return 1
+    [[ "$pinned" == "$tracked" && "$(git -C "$repo" hash-object --no-filters -- .npmrc 2>/dev/null)" == a33f427f807116f2acb0aca27a7bccb4cda127b2 ]]
 }
 
 sanitize_imported_git() {
@@ -3450,14 +3519,23 @@ sanitize_imported_git() {
         git config --file "$root/.git/config" "branch.$branch.remote" origin || return 1
         git config --file "$root/.git/config" "branch.$branch.merge" "refs/heads/$branch" || return 1
     fi
-    local npm_entry
+    local npm_entry npm_blob
     npm_entry="$(git --no-replace-objects -c safe.directory="$root" -C "$root" ls-tree HEAD -- .npmrc)" || return 1
     if [[ "$npm_entry" == "100644 blob "* || "$npm_entry" == "100755 blob "* ]]; then
-        # Never execute or materialize incoming npm settings. These fixed, reviewed
-        # bytes match upstream 1.19.1 (.npmrc blob a33f427f807116f2acb0aca27a7bccb4cda127b2).
-        (set -C; printf '%s\n' 'ignore-scripts=true' 'min-release-age=7' 'allow-directory=none' \
+        # Emit reviewed literal bytes only, never the incoming blob or file.
+        npm_blob="${npm_entry#* blob }"; npm_blob="${npm_blob%%$'\t'*}"
+        if [[ "$npm_blob" == 2143f3df2fc935fce293d1ee5b3c073fd187e135 ]]; then
+            (set -C; printf '%s\n' 'ignore-scripts=true' 'min-release-age=7' > "$root/.npmrc") || return 1
+            git config --file "$root/.git/config" stlauncher.legacyNpmPolicy 1 || return 1
+        else
+            (set -C; printf '%s\n' 'ignore-scripts=true' 'min-release-age=7' 'allow-directory=none' \
             'allow-file=none' 'allow-git=none' '# Temporarily disabled due to an npm bug:' \
             '# https://github.com/npm/cli/issues/9347' '# allow-remote=none' > "$root/.npmrc") || return 1
+            if [[ "$npm_blob" != a33f427f807116f2acb0aca27a7bccb4cda127b2 ]]; then
+                git config --file "$root/.git/config" stlauncher.replacedNpmBlob "$npm_blob" || return 1
+                echo "가져온 설치의 .npmrc는 검토한 공식 설정과 달라 런처의 보호 설정으로 교체했어요." >&2
+            fi
+        fi
     fi
     restore_data_placeholder "$root" "$root/data"
 }
@@ -3490,14 +3568,16 @@ validate_install_tree() {
 }
 
 install_source_snapshot() {
-    # Include contents and nanosecond ctime, including ignored dependencies:
-    # matching size/mtime alone cannot authorize deleting a changed original.
-    local phase
+    # Shared volume timestamps can settle after a copy. Ignore them only
+    # between complete scans, never during a read, and only on the proven volume.
+    local phase shared scope=strict
+    shared="$(shared_storage_root)"
+    if [[ -n "$shared" && "$1" == "$shared/"* ]]; then scope=shared; fi
     phase="$(sed -n 's/^phase=//p' "$PROGRESS_FILE" 2>/dev/null | head -n 1 || true)"
     ST_PROGRESS_FILE="$PROGRESS_FILE" ST_PROGRESS_LOG="$LOG_FILE" ST_PROGRESS_HISTORY="$HISTORY_LOG" \
         ST_PROGRESS_OPERATION="$CURRENT_OPERATION" ST_PROGRESS_PHASE="${phase:-원본 내용 검증}" \
         ST_OPERATION_STARTED_EPOCH="$OPERATION_STARTED_EPOCH" \
-        run_cancellable bash "$INSTALL_VALIDATION_HELPER" snapshot "$1"
+        run_cancellable bash "$INSTALL_VALIDATION_HELPER" snapshot "$1" "$scope"
 }
 
 validate_install_runtime() {
@@ -3524,18 +3604,18 @@ validate_install_runtime() {
 remove_verified_install_source() {
     local source="$1" identity="$2" expected="$3" current
     [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
-    installation_server_running "$source" && return 1
+    installation_server_running "$source" && return 3
     [[ ! -L "$source" && "$(realpath -e -- "$source" 2>/dev/null || true)" == "$source" &&
-        "$(stat -c '%d:%i' -- "$source" 2>/dev/null || true)" == "$identity" ]] || return 1
+        "$(stat -c '%d:%i' -- "$source" 2>/dev/null || true)" == "$identity" ]] || return 2
     # This potentially long content check runs after the final UI phase write,
     # immediately before deletion. Any read failure preserves the original.
     current="$(install_source_snapshot "$source")" || return 1
-    [[ "$current" == "$expected" ]] || return 1
+    [[ "$current" == "$expected" ]] || return 2
     # A different launcher may have started while the full tree was hashed.
-    installation_server_running "$source" && return 1
+    installation_server_running "$source" && return 3
     [[ ! -L "$source" && "$(realpath -e -- "$source" 2>/dev/null || true)" == "$source" &&
-        "$(stat -c '%d:%i' -- "$source" 2>/dev/null || true)" == "$identity" ]] || return 1
-    rm -rf -- "$source" && [[ ! -e "$source" && ! -L "$source" ]]
+        "$(stat -c '%d:%i' -- "$source" 2>/dev/null || true)" == "$identity" ]] || return 2
+    rm -rf -- "$source" && [[ ! -e "$source" && ! -L "$source" ]] || return 4
 }
 
 installation_server_running() {
@@ -3682,6 +3762,12 @@ import_install() {
             echo "source_removed=1"
             write_progress 100 "설치 이동 완료" "기존 설치를 런처 위치로 옮겼습니다. 검증된 원본 폴더를 정리했습니다." success
         else
+            case "$?" in
+                2) echo "source_cleanup_reason=changed" ;;
+                3) echo "source_cleanup_reason=running" ;;
+                4) echo "source_cleanup_reason=incomplete" ;;
+                *) echo "source_cleanup_reason=unverified" ;;
+            esac
             echo "source_cleanup_failed=1"
             write_progress 100 "설치 이동 완료 · 원본 정리 필요" "새 설치는 정상입니다. 원본 변경·접근 오류·실행 중 상태 또는 정리 실패로 원본 자동 정리를 완료하지 않았습니다." success
         fi
@@ -4236,7 +4322,7 @@ restore_extracted_tree() {
         fi
     else
         if [[ ",$kinds," == *,user_data,* ]]; then
-            restore_data_placeholder "$ST_HOME" "$extracted/data" || exit 24
+            restore_data_placeholder "$ST_HOME" "$extracted/data" data-only || exit 24
             affected+=("data")
         fi
         if [[ ",$kinds," == *,extensions,* ]]; then
@@ -4770,6 +4856,7 @@ recent_error_in_logs() {
     # Successful provisioning copies the error-page templates on first start.
     # Match only that exact success message, not real failures involving the same paths.
     { grep -iHE 'error|failed|exception|fatal' "$@" 2>/dev/null || true; } |
+        sed -E $'s/\033\\[[0-9;:]*m//g' |
         { grep -vE ':[[:space:]]*Content file errors/[^[:space:]]+[.]html copied to [^[:space:]]*[/_]errors(/[^[:space:]]*)?[[:space:]]*$' || true; } | tail -n 1
 }
 
@@ -4964,6 +5051,7 @@ case "${1:-doctor}" in
     backup) backup_st ;;
     backup-select) backup_selected "${2:-}" "${3:-0}" "${4:-}" ;;
     backup-auto) backup_selected "${2:-}" "${3:-0}" "${4:-}" auto ;;
+    backup-auto-job) automatic_backup_dispatch "${2:-}" "${3:-}" "${4:-0}" "${5:-}" ;;
     auto-backup-status) automatic_backup_status "${2:-}" ;;
     list-backups) list_backups "${2:-}" ;;
     import-backup) import_backup "${2:-}" "${3:-}" "${4:-}" ;;

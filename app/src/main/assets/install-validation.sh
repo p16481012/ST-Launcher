@@ -87,6 +87,8 @@ function metadata(stat) {
 function equal(a, b) { return JSON.stringify(metadata(a)) === JSON.stringify(metadata(b)); }
 function snapshot() {
     const root = path.resolve(rootArgument), initial = fs.lstatSync(root, { bigint: true });
+    const scope = process.argv[4] || 'strict';
+    if (!['strict','shared'].includes(scope)) fail(53, '원본 검증 범위를 확인할 수 없습니다.');
     if (!initial.isDirectory() || initial.isSymbolicLink() || root === path.parse(root).root) fail(53, '원본 설치 경로가 안전하지 않습니다.');
     const digest = crypto.createHash('sha256'), entries = [], buffer = Buffer.allocUnsafe(262144);
     const started = Math.floor(Date.now() / 1000), phase = clean(process.env.ST_PROGRESS_PHASE || '원본 내용 검증');
@@ -137,7 +139,12 @@ function snapshot() {
         const stat = fs.lstatSync(absolute, { bigint: true }), entry = { relative, absolute, stat, names: null };
         if (entries.length >= 500000) fail(53, '원본 설치의 파일 수가 안전 검사 한도를 초과합니다.');
         entries.push(entry);
-        frame([relative, metadata(stat)]);
+        // Compare every entry and every byte between scans. Only the two
+        // timestamps are unstable on Android shared storage. Keep identity,
+        // mode, link count, size and type; all intra-scan checks below still
+        // compare both timestamps so a change while hashing aborts the move.
+        const fields = metadata(stat);
+        frame([relative, scope === 'shared' ? fields.slice(0, -2) : fields]);
         if (stat.isDirectory()) {
             entry.names = fs.readdirSync(absolute).sort(); frame(entry.names);
             publish(relative);

@@ -1,7 +1,7 @@
 package app.tavernbridge.launcher.model
 
 enum class EncryptedBackupMode { EXPORT, RESTORE }
-enum class EncryptedBackupPhase { PICK_SOURCE, SOURCE_OPEN, PASSWORD, PICK_DESTINATION, DESTINATION_OPEN, RUNNING, RESTORE_CONFIRM, CHECK_RESTORE, ERROR }
+enum class EncryptedBackupPhase { PICK_SOURCE, SOURCE_OPEN, CHECK_SOURCE, PASSWORD, PICK_DESTINATION, DESTINATION_OPEN, RUNNING, RESTORE_CONFIRM, CHECK_RESTORE, ERROR }
 data class EncryptedBackupState(
     val id: String,
     val mode: EncryptedBackupMode,

@@ -26,6 +26,7 @@ internal data class SharedCard(val file: File, val label: String, val name: Stri
     val hash: String, val preview: Bitmap?)
 internal data class IncomingCard(val label: String, val card: SharedCard? = null, val error: String = "")
 internal const val CARD_WITHOUT_METADATA = "그림 안에 캐릭터 설정이 없어요."
+internal const val TERMUX_CARD_GRANT_HINT = "Termux가 이 파일의 읽기 권한을 전달하지 않았어요. 아래 ‘원본 PNG 다시 선택’에서 파일을 직접 골라 주세요."
 
 private fun bad(): Nothing = throw IllegalArgumentException("카드 설정은 있지만 내용을 읽을 수 없어요. 원본 PNG 파일을 확인해 주세요.")
 private fun badImage(): Nothing = throw IllegalArgumentException("PNG가 손상되었거나 끝까지 저장되지 않았어요. 원본 파일을 다시 골라 주세요.")
@@ -136,7 +137,8 @@ internal suspend fun receiveCard(context: Context, source: Uri, directory: File)
         // Never dereference a content URI for which the sender has not delegated read access.
         if (context.checkUriPermission(source,android.os.Process.myPid(),android.os.Process.myUid(),
             android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
-            throw IllegalArgumentException("파일 읽기 권한이 없어요. 원본 PNG를 파일 앱에서 직접 골라 주세요.")
+            throw IllegalArgumentException(if (provider?.packageName == "com.termux" || source.authority == "com.termux.files")
+                TERMUX_CARD_GRANT_HINT else "파일 읽기 권한이 없어요. 원본 PNG를 파일 앱에서 직접 골라 주세요.")
         label = runCatching { context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
             if(it.moveToFirst()) cardText(it.getString(0).orEmpty()) else ""
         } }.getOrNull().orEmpty()

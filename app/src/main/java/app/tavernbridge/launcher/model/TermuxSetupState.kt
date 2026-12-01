@@ -1,5 +1,10 @@
 package app.tavernbridge.launcher.model
 
+// After=FALSE alone also means that the dialog was dismissed without a choice.
+// An observed TRUE -> FALSE denial is stronger evidence; persist only this UI hint.
+internal fun preferCommandPermissionSettings(granted: Boolean, before: Boolean?, after: Boolean?, confirmedBefore: Boolean): Boolean =
+    !granted && after == false && (before == true || confirmedBefore)
+
 /** Verified independently of Android's RUN_COMMAND permission and server network settings. */
 enum class TermuxSetupStatus {
     UNKNOWN,

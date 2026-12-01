@@ -125,6 +125,9 @@ NODE_OPTIONS="--require=$(native_path "$TEST_ROOT/during-read.cjs")" VALIDATION_
 [[ "$(cat "$TEST_ROOT/during-read/a.txt")" == edited ]] || fail 'concurrent edit fixture did not run'
 NODE_OPTIONS="--require=$(native_path "$TEST_ROOT/during-read.cjs")" VALIDATION_SOURCE="$(native_path "$TEST_ROOT/during-read")" VALIDATION_FAULT=denied \
     expect_exit 53 bash "$HELPER" snapshot "$TEST_ROOT/during-read"
+printf before > "$TEST_ROOT/during-read/a.txt"
+NODE_OPTIONS="--require=$(native_path "$TEST_ROOT/during-read.cjs")" VALIDATION_SOURCE="$(native_path "$TEST_ROOT/during-read")" VALIDATION_FAULT=changed \
+    expect_exit 53 bash "$HELPER" snapshot "$TEST_ROOT/during-read" shared
 echo 'PASS: changes to already-hashed files and read permission failures reject a snapshot'
 
 missing_helper() ( INSTALL_VALIDATION_HELPER="$TEST_ROOT/absent-helper"; validate_install_runtime "$TEST_ROOT/ranges/exact"; )
@@ -177,6 +180,17 @@ run_import_case() (
     case "$kind" in
         incompatible)
             cp "$TEST_ROOT/ranges/future/package.json" "$old/package.json"
+            ;;
+        shared-time|shared-content|shared-members)
+            shared_storage_root() { printf '%s' "$TEST_ROOT/$kind/source"; }
+            install_dependencies() {
+                case "$kind" in
+                    shared-time) touch -t 200001010101 "$old/data/default-user/state.txt" ;;
+                    shared-content) printf 'edited' > "$old/data/default-user/state.txt" ;;
+                    shared-members) printf added > "$old/data/default-user/added.txt" ;;
+                esac
+                mkdir -p "$ST_HOME/node_modules"
+            }
             ;;
         changed)
             timestamp="$TEST_ROOT/$kind/timestamp"; touch "$timestamp"; touch -r "$old/data/default-user/state.txt" "$timestamp"
@@ -238,14 +252,26 @@ expect_exit 56 run_import_case incompatible
 [[ -f "$TEST_ROOT/incompatible/source/SillyTavern/data/default-user/state.txt" ]] || fail 'incompatible install removed source'
 expect_exit 0 run_import_case changed
 grep -Fxq source_cleanup_failed=1 "$TEST_ROOT/last-output" || fail 'source edit preservation was not reported'
+grep -Fxq source_cleanup_reason=changed "$TEST_ROOT/last-output" || fail 'late change reason missing'
 [[ "$(cat "$TEST_ROOT/changed/source/SillyTavern/data/default-user/state.txt")" == edited ]] || fail 'late edit was deleted'
 [[ "$(cat "$TEST_ROOT/changed/destination/data/default-user/state.txt")" == before ]] || fail 'copy fixture changed unexpectedly'
+expect_exit 0 run_import_case shared-time
+grep -Fxq source_removed=1 "$TEST_ROOT/last-output" || fail 'settled shared timestamp incorrectly retained original'
+[[ ! -e "$TEST_ROOT/shared-time/source/SillyTavern" ]] || fail 'timestamp-only source still exists'
+for kind in shared-content shared-members; do
+    expect_exit 0 run_import_case "$kind"
+    grep -Fxq source_cleanup_failed=1 "$TEST_ROOT/last-output" || fail 'changed shared source not protected'
+    [[ -d "$TEST_ROOT/$kind/source/SillyTavern" ]] || fail 'changed shared source removed'
+done
 expect_exit 0 run_import_case delete-failure
 grep -Fxq source_cleanup_failed=1 "$TEST_ROOT/last-output" || fail 'delete failure not reported'
+grep -Fxq source_cleanup_reason=incomplete "$TEST_ROOT/last-output" || fail 'incomplete cleanup not distinguished'
 [[ -f "$TEST_ROOT/delete-failure/source/SillyTavern/data/default-user/state.txt" ]] || fail 'delete-failure source was not retained'
 for kind in final-read-failure server-started; do
     expect_exit 0 run_import_case "$kind"
     grep -Fxq source_cleanup_failed=1 "$TEST_ROOT/last-output" || fail "$kind was not reported"
+    if [[ "$kind" == server-started ]]; then reason=running; else reason=unverified; fi
+    grep -Fxq "source_cleanup_reason=$reason" "$TEST_ROOT/last-output" || fail "missing $kind reason"
     [[ -f "$TEST_ROOT/$kind/source/SillyTavern/data/default-user/state.txt" ]] || fail "$kind source was not retained"
     [[ "$(cat "$TEST_ROOT/$kind/check-count")" == 3 ]] || fail "$kind did not reach the final verification"
 done

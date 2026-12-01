@@ -5,7 +5,9 @@ const entries = kind === 'duplicate' ? ['same.txt', 'same.txt'] : [kind === 'tra
 const locals = [], centrals = [];
 let offset = 0;
 for (const path of entries) {
-    const name = Buffer.from(path), payload = Buffer.from('fixture');
+    const name = kind === 'windows-codepage' ? Buffer.from('646174612fc7d1b1db2e747874', 'hex') :
+        kind === 'windows-separator' ? Buffer.from('data\\default-user\\name.txt') : Buffer.from(path);
+    const payload = Buffer.from('fixture');
     const flags = kind === 'encrypted' ? 1 : 0;
     const extra = kind === 'unicode' ? Buffer.concat([Buffer.from([0x75, 0x70, 13, 0, 1, 0, 0, 0, 0]), Buffer.from('../x.txt')]) : Buffer.alloc(0);
     const local = Buffer.alloc(30);
@@ -18,6 +20,13 @@ for (const path of entries) {
     central.writeUInt16LE(flags, 8); central.writeUInt16LE(kind === 'expanded-limit' ? 8 : 0, 10);
     central.writeUInt32LE(payload.length, 20); central.writeUInt32LE(kind === 'size-mismatch' ? payload.length + 1 : payload.length, 24);
     central.writeUInt16LE(name.length, 28);
+    // These two archives are valid stored ZIPs, not damaged data; their names
+    // alone are unsupported. The checksum is CRC32 of the literal payload.
+    if (kind === 'windows-codepage' || kind === 'windows-separator') {
+        let crc = 0xffffffff;
+        for (const b of payload) { crc ^= b; for (let i=0;i<8;i++) crc=(crc>>>1)^((crc&1)?0xedb88320:0); }
+        local.writeUInt32LE((~crc)>>>0, 14); central.writeUInt32LE((~crc)>>>0, 16);
+    }
     central.writeUInt32LE(((kind === 'symlink' ? 0xa1ff : 0x81a4) << 16) >>> 0, 38);
     central.writeUInt32LE(offset, 42);
     locals.push(local, name, extra, payload); centrals.push(central, name);
