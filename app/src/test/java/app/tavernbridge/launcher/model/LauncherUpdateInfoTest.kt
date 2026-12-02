@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LauncherUpdateInfoTest {
+    @Test fun upgradeFrom032IsOfferedOnlyToOlderInstalls() {
+        assertEquals(true, newerReleaseVersion("0.3.2", "v0.4.0"))
+        assertEquals(false, newerReleaseVersion("0.4.0", "v0.4.0"))
+        assertEquals(false, newerReleaseVersion("0.4.0", "v0.3.2"))
+    }
     @Test fun comparesNumericVersionsNotStrings() {
         assertEquals(true, newerReleaseVersion("0.3.2", "v0.3.10"))
         assertEquals(false, newerReleaseVersion("0.3.2", "0.3.2"))
