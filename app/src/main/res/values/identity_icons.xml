@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep the previously shipped launcher artwork unchanged. -->
+    <item type="mipmap" name="ic_identity_classic">@mipmap/ic_launcher</item>
+    <item type="drawable" name="ic_identity_classic_mono">@drawable/ic_launcher_tile</item>
+    <color name="identity_bg_default">#FFFFFF</color>
+    <color name="identity_bg_memo">#FFF5D9</color>
+    <color name="identity_bg_calendar">#EAF4F4</color>
+</resources>

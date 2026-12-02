@@ -117,6 +117,7 @@ internal fun V2DisplaySettings(state: LauncherUiState, onTheme: (AppTheme) -> Un
         SettingsRow("동작 줄이기", checked = reduced, caption = "화면 전환 효과를 최소로 해요",
             onClick = { onDisplay(prefs.copy(reducedMotion = !reduced)) })
     }
+    AppIdentitySettings()
     if (info) SettingsInfo("글자 크기", "아래 문장은 글자 크기 미리보기입니다. 시스템 글자 크기에 선택한 배율을 곱하며 최대 2배까지 표시합니다.") { info = false }
 }
 

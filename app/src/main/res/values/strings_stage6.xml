@@ -5,7 +5,7 @@
     <string name="entry_open">런처 열기</string>
     <string name="entry_tile_subtitle">앱에서 확인</string>
     <string name="entry_widget_notice">실행·종료는 앱에서 확인 후 진행합니다.</string>
-    <string name="entry_widget_title">ST Launcher</string>
+    <string name="entry_widget_initial_title">바로가기</string>
     <string name="entry_settings_title">바로가기·위젯</string>
     <string name="entry_pin_notice">홈 화면 바로가기를 추가합니다. 눌렀을 때 앱에서 현재 상태를 확인하며, 바로 서버를 실행하거나 종료하지 않습니다.</string>
     <string name="entry_pin_requested">휴대폰의 바로가기 추가 안내를 확인해 주세요.</string>

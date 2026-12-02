@@ -1,0 +1,68 @@
+package app.tavernbridge.launcher.identity
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.tavernbridge.launcher.MainActivity
+import app.tavernbridge.launcher.R
+import app.tavernbridge.launcher.share.ShareImportActivity
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class AppIdentityRoutingTest {
+    private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Suppress("DEPRECATION")
+    private fun resolve(intent: Intent) = context.packageManager.queryIntentActivities(intent.setPackage(context.packageName), 0)
+
+    @Suppress("DEPRECATION")
+    @Test fun switchingAllAppearancesKeepsOneHomeAndOneShareForSingleAndMultipleImages() {
+        val original = AppIdentityManager.current(context)
+        try {
+            for (id in AppIdentity.entries) {
+                assertTrue(AppIdentityManager.select(context, id))
+                assertTrue(AppIdentityManager.select(context, id)) // repeat with no component writes
+                assertEquals(id, AppIdentityManager.readCurrent(context)) // uncached, as after process death
+                val pm = context.packageManager
+                val home = resolve(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).single()
+                assertEquals(IdentityAlias(id, false).className, home.activityInfo.name)
+                assertEquals(MainActivity::class.java.name, home.activityInfo.targetActivity)
+                assertEquals(id.iconRes, home.activityInfo.icon)
+                assertEquals(if (id.discreet) id.title else context.getString(R.string.app_name), home.loadLabel(pm).toString())
+                for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+                    val share = resolve(Intent(action).addCategory(Intent.CATEGORY_DEFAULT).setType("image/png")).single()
+                    assertEquals(IdentityAlias(id, true).className, share.activityInfo.name)
+                    assertEquals(ShareImportActivity::class.java.name, share.activityInfo.targetActivity)
+                    assertEquals(id.iconRes, share.activityInfo.icon)
+                    assertEquals(if (id.discreet) id.title else context.getString(R.string.share_card_app_name), share.loadLabel(pm).toString())
+                    assertTrue(resolve(Intent(action).setType("text/plain")).isEmpty())
+                }
+                // Old explicit intents (notifications, widgets, shortcuts, and share senders) still work.
+                for (target in listOf(MainActivity::class.java, ShareImportActivity::class.java)) {
+                    assertTrue(pm.getActivityInfo(ComponentName(context, target), 0).enabled)
+                }
+            }
+        } finally {
+            assertTrue(AppIdentityManager.select(context, original))
+        }
+    }
+
+    @Test fun coldReadRepairsALeftoverSecondShareWithoutChangingTheWorkingHome() {
+        val original = AppIdentityManager.current(context)
+        try {
+            assertTrue(AppIdentityManager.select(context, AppIdentity.CALENDAR))
+            val staleShare = ComponentName(context.packageName, IdentityAlias(AppIdentity.DEFAULT, true).className)
+            context.packageManager.setComponentEnabledSetting(staleShare, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
+            assertEquals(AppIdentity.CALENDAR, AppIdentityManager.readCurrent(context))
+            val share = resolve(Intent(Intent.ACTION_SEND).setType("image/png")).single()
+            assertEquals(IdentityAlias(AppIdentity.CALENDAR, true).className, share.activityInfo.name)
+        } finally {
+            assertTrue(AppIdentityManager.select(context, original))
+        }
+    }
+}

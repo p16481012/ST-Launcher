@@ -1,0 +1,4 @@
+<resources>
+    <string name="identity_name_memo">메모장</string>
+    <string name="identity_name_calendar">캘린더</string>
+</resources>

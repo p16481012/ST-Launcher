@@ -23,35 +23,119 @@
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_identity_default"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_identity_default"
         android:supportsRtl="true"
         android:theme="@style/Theme.SillyTavernLauncher">
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true" />
+
+        <activity-alias
+            android:name=".identity.DefaultHome"
+            android:targetActivity=".MainActivity"
+            android:enabled="true" android:exported="true"
+            android:icon="@mipmap/ic_identity_default" android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.ClassicHome"
+            android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_classic" android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.MemoHome"
+            android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_memo" android:label="@string/identity_name_memo">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.CalendarHome"
+            android:targetActivity=".MainActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_calendar" android:label="@string/identity_name_calendar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <receiver
             android:name=".termux.TermuxResultReceiver"
             android:exported="false" />
 
         <activity android:name=".share.ShareImportActivity" android:exported="true" android:label="@string/share_card_app_name"
-            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.share" android:launchMode="singleTask">
+            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.share" android:launchMode="singleTask" />
+
+        <activity-alias
+            android:name=".identity.DefaultShare"
+            android:targetActivity=".share.ShareImportActivity"
+            android:enabled="true" android:exported="true"
+            android:icon="@mipmap/ic_identity_default" android:label="@string/share_card_app_name">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.ClassicShare"
+            android:targetActivity=".share.ShareImportActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_classic" android:label="@string/share_card_app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.MemoShare"
+            android:targetActivity=".share.ShareImportActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_memo" android:label="@string/identity_name_memo">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".identity.CalendarShare"
+            android:targetActivity=".share.ShareImportActivity"
+            android:enabled="false" android:exported="true"
+            android:icon="@mipmap/ic_identity_calendar" android:label="@string/identity_name_calendar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -70,9 +154,10 @@
         <service
             android:name=".entry.LauncherTileService"
             android:exported="true"
-            android:icon="@drawable/ic_launcher_tile"
+            android:icon="@drawable/ic_identity_default_mono"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
@@ -86,6 +171,12 @@
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/launcher_widget_info" />
+        </receiver>
+
+        <receiver android:name=".identity.IdentityPackageReplacedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
         </receiver>
     </application>
 

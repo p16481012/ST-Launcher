@@ -1,6 +1,5 @@
 package app.tavernbridge.launcher.data
 
-import android.app.NotificationManager
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -54,7 +53,7 @@ class AutoBackupReceiptWorker(c: Context, p: WorkerParameters) : CoroutineWorker
                         }
                         // Only show measured progress belonging to this exact UUID.
                         if (p?.backupRequestId == id && p.measuredPercent != null)
-                            BackupJobs.notify(c,2132,BackupJobs.AUTO,"자동 백업 중","${p.measuredPercent}% · Termux에서 진행 중이에요.")
+                            BackupJobs.notify(c,BackupJobs.PROGRESS_ID,BackupJobs.AUTO,"자동 백업 중","${p.measuredPercent}% · Termux에서 진행 중이에요.")
                         return@withTimeoutOrNull Result.retry()
                     }
                 }
@@ -71,7 +70,7 @@ class AutoBackupReceiptWorker(c: Context, p: WorkerParameters) : CoroutineWorker
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
             observeLater()
         }.let { result ->
-            if (result == Result.success()) c.getSystemService(NotificationManager::class.java)?.cancel(2132)
+            if (result == Result.success()) BackupJobs.cancel(c,BackupJobs.PROGRESS_ID)
             result
         }
     }

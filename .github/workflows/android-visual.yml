@@ -106,6 +106,11 @@ jobs:
           for required in installedManagementActionsAreRealDestinationsAndBackReturnsToTheirOrigin homeLogReturnsHomeAndToolsLogReturnsTools briefReadNeverFlashesAndLongReadShowsUntilCompletion tapOnlyHandleFoldsAndMiniBarReopens runningServerAllowsOpeningAndSavingFromLabelAfterAcknowledgement onlyVerifiedStopOpensOriginalConfirmationOnce leavingSelectedArchiveDropsEvenSuccessfulInFlightStop; do
             grep -Fq "test=$required" visual-results/instrumentation.txt
           done
+      - name: Verify real launcher and share target switching
+        run: |
+          adb shell am instrument -w -r -e package app.tavernbridge.launcher.identity app.tavernbridge.stlauncher.debug.test/androidx.test.runner.AndroidJUnitRunner | tee visual-results/identity-routing.txt
+          grep -Eq '^OK \([1-9][0-9]* tests?\)' visual-results/identity-routing.txt
+          grep -Fq 'test=switchingAllAppearancesKeepsOneHomeAndOneShareForSingleAndMultipleImages' visual-results/identity-routing.txt
       - name: Verify Android backup scheduling and notification delivery
         run: |
           adb shell pm grant app.tavernbridge.stlauncher.debug android.permission.POST_NOTIFICATIONS

@@ -96,7 +96,7 @@ private fun notificationSettings(c: Context, channel: String) {
                 checked = on, onClick = {
                     if (on) {
                         s.prefs.edit().putBoolean(if (ch == BackupJobs.DUE) "phone" else "failure_notice",false).apply()
-                        c.getSystemService(android.app.NotificationManager::class.java)?.cancel(if (ch == BackupJobs.DUE) BackupJobs.REMINDER_ID else 2133)
+                        BackupJobs.cancel(c,if (ch == BackupJobs.DUE) BackupJobs.REMINDER_ID else BackupJobs.FAILURE_ID)
                         BackupJobs.reconcile(c)
                     } else enable()
                 })
