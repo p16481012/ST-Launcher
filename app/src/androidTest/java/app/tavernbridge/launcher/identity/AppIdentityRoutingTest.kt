@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.TypedValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.tavernbridge.launcher.MainActivity
@@ -20,6 +21,12 @@ class AppIdentityRoutingTest {
     @Suppress("DEPRECATION")
     private fun resolve(intent: Intent) = context.packageManager.queryIntentActivities(intent.setPackage(context.packageName), 0)
 
+    // ActivityInfo can expose the terminal resource id (e.g. the intact classic artwork)
+    // rather than the alias id referenced by the manifest.
+    private fun canonicalIcon(resource: Int): Int = TypedValue().also {
+        context.resources.getValue(resource, it, true)
+    }.resourceId
+
     @Suppress("DEPRECATION")
     @Test fun switchingAllAppearancesKeepsOneHomeAndOneShareForSingleAndMultipleImages() {
         val original = AppIdentityManager.current(context)
@@ -32,13 +39,13 @@ class AppIdentityRoutingTest {
                 val home = resolve(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)).single()
                 assertEquals(IdentityAlias(id, false).className, home.activityInfo.name)
                 assertEquals(MainActivity::class.java.name, home.activityInfo.targetActivity)
-                assertEquals(id.iconRes, home.activityInfo.icon)
+                assertEquals(canonicalIcon(id.iconRes), canonicalIcon(home.activityInfo.icon))
                 assertEquals(if (id.discreet) id.title else context.getString(R.string.app_name), home.loadLabel(pm).toString())
                 for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
                     val share = resolve(Intent(action).addCategory(Intent.CATEGORY_DEFAULT).setType("image/png")).single()
                     assertEquals(IdentityAlias(id, true).className, share.activityInfo.name)
                     assertEquals(ShareImportActivity::class.java.name, share.activityInfo.targetActivity)
-                    assertEquals(id.iconRes, share.activityInfo.icon)
+                    assertEquals(canonicalIcon(id.iconRes), canonicalIcon(share.activityInfo.icon))
                     assertEquals(if (id.discreet) id.title else context.getString(R.string.share_card_app_name), share.loadLabel(pm).toString())
                     assertTrue(resolve(Intent(action).setType("text/plain")).isEmpty())
                 }
