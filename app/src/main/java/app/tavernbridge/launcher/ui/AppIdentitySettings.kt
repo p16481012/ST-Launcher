@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -128,17 +129,18 @@ internal fun AppIdentityPreference(read: () -> AppIdentity, refresh: () -> Boole
         }
         if (failed) Text("앱 아이콘을 바꾸지 못했어요. 다시 선택해 주세요.",
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
-        SettingsCaption("홈 화면은 조금 늦게 바뀔 수 있어요. Android 설정이나 알림에는 원래 앱 이름이 보일 수 있고, Termux 알림은 바뀌지 않아요.")
+        SettingsCaption("홈 화면은 조금 늦게 바뀔 수 있어요. 최근 앱, Android 설정, 알림의 발신자, 위젯 추가 목록에는 원래 앱 이름이 보일 수 있어요. Termux 알림은 바뀌지 않아요.")
     }
 }
 
 @Composable
 private fun IdentityPreview(choice: AppIdentity) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
+    val theme = LocalContext.current.theme
     val px = with(LocalDensity.current) { 40.dp.roundToPx() }
     // Adaptive icons are Drawables, not images that Compose painterResource can decode.
-    val preview = remember(context, choice, px) {
-        requireNotNull(context.getDrawable(choice.iconRes)).toBitmap(width = px, height = px).asImageBitmap()
+    val preview = remember(resources, theme, choice, px) {
+        resources.getDrawable(choice.iconRes, theme).toBitmap(width = px, height = px).asImageBitmap()
     }
     Image(preview, contentDescription = null, modifier = Modifier.size(40.dp))
 }

@@ -34,9 +34,19 @@
             android:name=".MainActivity"
             android:exported="true" />
 
+        <!-- A launcher may remove the task of an alias as soon as that alias is disabled.
+             Only this transient entry uses the alias; the real app owns a stable, separate task. -->
+        <activity
+            android:name=".identity.HomeIdentityEntryActivity"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.home_entry"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <activity-alias
             android:name=".identity.DefaultHome"
-            android:targetActivity=".MainActivity"
+            android:targetActivity=".identity.HomeIdentityEntryActivity"
             android:enabled="true" android:exported="true"
             android:icon="@mipmap/ic_identity_default" android:label="@string/app_name">
             <intent-filter>
@@ -47,7 +57,7 @@
 
         <activity-alias
             android:name=".identity.ClassicHome"
-            android:targetActivity=".MainActivity"
+            android:targetActivity=".identity.HomeIdentityEntryActivity"
             android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_identity_classic" android:label="@string/app_name">
             <intent-filter>
@@ -58,7 +68,7 @@
 
         <activity-alias
             android:name=".identity.MemoHome"
-            android:targetActivity=".MainActivity"
+            android:targetActivity=".identity.HomeIdentityEntryActivity"
             android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_identity_memo" android:label="@string/identity_name_memo">
             <intent-filter>
@@ -69,7 +79,7 @@
 
         <activity-alias
             android:name=".identity.CalendarHome"
-            android:targetActivity=".MainActivity"
+            android:targetActivity=".identity.HomeIdentityEntryActivity"
             android:enabled="false" android:exported="true"
             android:icon="@mipmap/ic_identity_calendar" android:label="@string/identity_name_calendar">
             <intent-filter>
